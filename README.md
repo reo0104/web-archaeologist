@@ -36,15 +36,16 @@
 
 | 機能 | 内容 |
 | --- | --- |
-| **リアルタイム発掘（SSE）** | `GET /api/crawl/stream` 経由で1ページ発掘するたびにグラフへノード・エッジをリアルタイム描画。最大ページ数（30/50/100）・最大階層（2/3/4）・途中停止に対応。 |
-| **インタラクティブ・グラフ** | `react-force-graph-2d` (Canvas) により100ノード規模でも滑らかに描画。ズーム・パン・ノードドラッグ、ホバー/選択時の隣接ハイライト＆減光。 |
+| **リアルタイム発掘（SSE）** | `GET /api/crawl/stream` 経由で1ページ発掘するたびにグラフへノード・エッジをリアルタイム描画。進捗％・取得中パス表示、最大ページ数（30/50/100）・最大階層（2/3/4）・他言語パス除外・途中停止に対応。 |
+| **本文優先クロール & 打ち切り明示** | 同一階層では本文リンクをナビ専用リンクより優先して発掘。上限到達時の未探索件数・タイムアウト・外部リンク対象外件数・他言語スキップ件数を明示。 |
+| **インタラクティブ・グラフ** | `react-force-graph-2d` (Canvas) により100ノード規模でも滑らかに描画。完了後・共通ナビ切替後の自動フィット、ラベル衝突回避、起点の二重リング強調、ホバー/選択時の隣接ハイライト＆減光。 |
 | **共通ナビ自動除外トグル** | ヘッダー/フッター/ナビ内のみのリンクや全ページ共通リンクを自動判定し、ワンクリックでグラフの「毛玉化（ヘアボール）」を解消（デフォルトON）。 |
 | **ページ詳細パネル / ボトムシート** | タイトル、URL（コピー・外部リンク）、HTTPステータス、階層、Canonical、Meta Description、被/発/外部リンク数、H1〜H6見出しツリー、リンク元・リンク先一覧（クリックでカメラ移動＆選択切替）。 |
 | **サイト構造分析レポート** | 総ページ数・総内部リンク数・最大階層・発掘時間KPIと、被リンク上位10ページ・リンク切れ・リダイレクト・孤立ページ・重複タイトルの各タブ一覧（クリックで対象ノードへ移動）。 |
 | **インクリメンタル検索・フィルタ** | URL/タイトルのリアルタイム検索（一致ハイライト＆Enter/クリックでフォーカス）、ステータス（正常/エラー/リダイレクト）・階層フィルタ。 |
 | **ヘルプチップ & 使い方ガイド** | 各機能・専門用語の `?` ヘルプチップ（PCホバー/スマホタップ対応）およびヘッダー右上の `?` 使い方ガイドモーダル。 |
 | **モバイル最適化UI** | モバイルでは2段入力ヘッダー、初期折りたたみ探索ピル、下から開くボトムシート詳細パネル、拡大タップ領域・`touch-action: none` で快適に操作可能。 |
-| **JSON / CSV エクスポート** | クロール結果全体の JSON（`CrawlResult`）および Excel で文字化けしない UTF-8 BOM付き CSV をローカル保存。 |
+| **保存・共有（PNG / JSON / CSV / URL）** | 現在のグラフのPNG画像保存、同じ条件で自動発掘する共有URL（`?url=...&pages=...&depth=...&excludeLocale=...`）のコピー、`CrawlResult` JSON・UTF-8 BOM付き CSV 出力に対応。 |
 
 ---
 
@@ -98,9 +99,10 @@
 ### 問題点・集計定義
 - **リンク切れ (`broken_pages`)：** `status_code >= 400` または `status_code === 0`（接続エラー・タイムアウト）
 - **リダイレクト (`redirect_pages`)：** `300 <= status_code < 400`（ただし末尾スラッシュ差など正規化後に同一ノードIDになるリダイレクトは自動追従して本体ページを取得）
-- **孤立ページ (`orphan_pages`)：** `in_degree === 0` かつ `id !== root_url`
+- **孤立ページ (`orphan_pages` / `content_orphan_pages`)：** 全内部リンク基準で被リンク0の完全孤立ページと、共通ナビ除外時に孤立して見える（共通ナビからのみ接続された）ページを分けて表示
 - **重複タイトル (`duplicate_titles`)：** 空文字を除き同一 `<title>` を持つURLが2件以上あるグループ
-- **被リンク上位 (`top_linked_pages`)：** `in_degree` 降順の上位10ページ
+- **被リンク上位 (`top_linked_pages`)：** 取得済みページ群内での被内部リンク数（`in_degree`、上限 `total_pages - 1`）降順の上位10ページ
+- **打ち切り・スキップ統計：** `stop_reason`（`completed` / `max_pages_reached` / `timeout` / `stopped`）、`unvisited_queue_count`、`skipped_external_link_count`、`skipped_locale_link_count`
 
 ---
 
@@ -170,9 +172,10 @@ web-archaeologist/
    - 非同期DNS解決（`getaddrinfo`）で取得した **すべてのIPv4/IPv6アドレス（IPv4-mapped IPv6含む）** に対し `is_private`, `is_loopback`, `is_link_local`, `is_multicast`, `is_reserved`, `is_unspecified` を検査し、1つでも該当すれば HTTP 400 で拒否。
    - リダイレクト先URLに対しても毎ホップ必ず同じSSRF検証を実行。
 3. **URL正規化・対象外フィルタ：**
-   - フラグメント（`#...`）とトラッキングクエリ（`utm_*`, `fbclid`, `gclid` 等）を除去。
+   - フラグメント（`#...`）とトラッキングクエリ（`utm_*`, `trk*`, `fbclid`, `gclid`, `original_referer`, `refId`, `trackingId`, `lipi` 等）を除去し、残存クエリをキー順ソートして重複ノードを防止。
    - ルート `/` 以外の末尾スラッシュを統一し、`netloc` 完全一致の同一ドメインのみ内部リンク扱い（サブドメインは外部リンク扱い）。
    - 画像・PDF・ZIP・動画・CSS/JS・フォント等の非HTML拡張子はクロール対象外。
+   - `exclude_locale_paths=true`（フロントエンド既定ON）時は、起点と異なる言語パス（`/ja/`, `/es/`, `/zh-hans/` 等）をスキップ。
 4. **負荷・リソースハードリミット：**
    - 同時接続数最大 `5`（`asyncio.Semaphore(5)`）、1リクエスト `connect=5s / read=8s`、クロール全体タイムアウト `45秒`、1レスポンス読み取り上限 `2MiB`、最大ページ数ハードリミット `100`、最大階層 `5`。
    - User-Agent: `WebArchaeologistBot/0.1` を明示。
@@ -186,22 +189,26 @@ web-archaeologist/
 | Method | Path | パラメータ | レスポンス |
 | --- | --- | --- | --- |
 | `GET` | `/health` | なし | `{"status": "ok"}` |
-| `GET` | `/api/crawl/stream` | `url` (必須), `max_pages` (1〜100, default=50), `max_depth` (0〜5, default=3) | `text/event-stream` (不正URL/SSRF時は HTTP 400) |
+| `GET` | `/api/crawl/stream` | `url` (必須), `max_pages` (1〜100, default=50), `max_depth` (0〜5, default=3), `exclude_locale_paths` (bool, default=false) | `text/event-stream` (不正URL/SSRF/DNS失敗時は日本語メッセージで HTTP 400) |
+
+### 共有URLクエリパラメータ（Frontend）
+- `https://web-archaeologist.vercel.app/?url=https://docs.python.org/3/&pages=30&depth=2&excludeLocale=1` の形式でアクセスすると、条件を復元して自動的に発掘を開始します。
 
 ### SSEイベント形式
 - `event: node` — 1ページ発掘するたびに送信（`PageNode` JSON）
 - `event: edge` — 既知ノード間で接続された内部リンク（`PageEdge` JSON）
-- `event: progress` — `{"crawled": 12, "queued": 25, "max_pages": 50}`
-- `event: complete` — クロール＆構造分析完了時に確定 `CrawlResult` JSON（全ノードの確定 `in_degree`・`is_boilerplate` 付き `edges`・`summary`）を送信
+- `event: progress` — `{"crawled": 12, "queued": 25, "max_pages": 50, "current_url": "...", "current_path": "/about"}`
+- `event: complete` — クロール＆構造分析完了時に確定 `CrawlResult` JSON（全ノードの確定 `in_degree`・`is_boilerplate` 付き `edges`・打ち切り統計込み `summary`）を送信
 - `event: error` — `{"message": "..."}`
 
 ### `curl` での動作確認例
 
 ```bash
-curl -N "http://localhost:8080/api/crawl/stream?url=https://docs.python.org/3/&max_pages=10&max_depth=2"
+curl -N "http://localhost:8080/api/crawl/stream?url=https://docs.python.org/3/&max_pages=10&max_depth=2&exclude_locale_paths=true"
 ```
 
 ### エクスポート形式
+- **PNG画像 (`.png`)：** 現在のネットワークグラフをダーク背景＋サイトクレジット付きで高解像度PNG保存。
 - **JSON (`.json`)：** `CrawlResult` (`{ root_url, nodes, edges, summary }`) を整形出力。
 - **CSV (`.csv`)：** UTF-8 BOM付き。カラム：`id, url, path, title, status_code, depth, in_degree, out_degree, external_link_count, is_redirect, is_broken, canonical_url, meta_description, headings_count`。
 
