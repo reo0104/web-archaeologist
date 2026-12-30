@@ -5,7 +5,7 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup, Tag
@@ -110,6 +110,7 @@ def parse_html_document(html: str, page_url: str, root_url: str) -> ParsedPageDa
 
     external_order: list[str] = []
     external_seen: set[str] = set()
+    normalized_page_url = normalize_url(page_url) or page_url
 
     for anchor in soup.find_all("a", href=True):
         if not isinstance(anchor, Tag):
@@ -123,7 +124,7 @@ def parse_html_document(html: str, page_url: str, root_url: str) -> ParsedPageDa
             continue
 
         if is_same_domain(normalized, root_url):
-            if normalized == page_url or is_excluded_resource(normalized):
+            if normalized == normalized_page_url or is_excluded_resource(normalized):
                 continue
             if normalized not in internal_seen:
                 internal_seen.add(normalized)
@@ -228,126 +229,149 @@ async def _fetch_single_page(
     semaphore: asyncio.Semaphore,
     validator: SSRFValidator,
 ) -> _FetchOutcome:
-    """Fetch and parse a single page with SSRF verification and redirect handling."""
+    """Fetch and parse a single page with SSRF verification and redirect handling.
+
+    When a server redirects solely for URL canonicalization (for example,
+    `/docs` -> `301 /docs/` where both normalize to the same node ID), we safely
+    follow up to 2 hops after SSRF validation and use the final response URL for
+    relative link resolution.
+    """
     async with semaphore:
-        try:
-            await validator(url)
-        except URLValidationError:
-            return _FetchOutcome(
-                node=PageNode(
-                    id=url,
-                    url=url,
-                    path=extract_display_path(url),
-                    title="",
-                    meta_description="",
-                    status_code=0,
-                    depth=depth,
-                    is_broken=True,
-                ),
-                discovered_internal_links=[],
-                landmark_only_targets=set(),
-            )
+        fetch_url = url
+        max_canonical_hops = 2
 
         try:
-            async with client.stream("GET", url) as response:
-                status_code = response.status_code
-                is_redirect = 300 <= status_code < 400
-                is_broken = status_code >= 400
-
-                if is_redirect:
-                    location = response.headers.get("location")
-                    redirect_targets: list[str] = []
-                    if location:
-                        target_url = normalize_url(location, base_url=url)
-                        if target_url:
-                            try:
-                                await validator(target_url)
-                            except URLValidationError:
-                                # Block SSRF redirect targets silently and mark broken
-                                return _FetchOutcome(
-                                    node=PageNode(
-                                        id=url,
-                                        url=url,
-                                        path=extract_display_path(url),
-                                        title=f"Redirect blocked ({status_code})",
-                                        meta_description="Redirect target blocked by SSRF policy.",
-                                        status_code=status_code,
-                                        depth=depth,
-                                        is_redirect=True,
-                                        is_broken=True,
-                                    ),
-                                    discovered_internal_links=[],
-                                    landmark_only_targets=set(),
-                                )
-                            if (
-                                target_url != url
-                                and is_same_domain(target_url, root_url)
-                                and not is_excluded_resource(target_url)
-                            ):
-                                redirect_targets.append(target_url)
-
+            for hop in range(max_canonical_hops + 1):
+                try:
+                    await validator(fetch_url)
+                except URLValidationError:
                     return _FetchOutcome(
                         node=PageNode(
                             id=url,
                             url=url,
                             path=extract_display_path(url),
-                            title=f"Redirect ({status_code})",
-                            meta_description=(
-                                f"Redirects to {redirect_targets[0]}"
-                                if redirect_targets
-                                else ""
-                            ),
-                            status_code=status_code,
+                            title="",
+                            meta_description="",
+                            status_code=0,
                             depth=depth,
-                            out_degree=len(redirect_targets),
-                            is_redirect=True,
-                            is_broken=False,
+                            is_broken=True,
                         ),
-                        discovered_internal_links=redirect_targets,
+                        discovered_internal_links=[],
                         landmark_only_targets=set(),
                     )
 
-                content_type = response.headers.get("content-type", "").lower()
-                if "text/html" in content_type or "application/xhtml+xml" in content_type:
-                    html = await _read_bounded_html(response)
-                    parsed = parse_html_document(html, url, root_url)
+                async with client.stream("GET", fetch_url) as response:
+                    status_code = response.status_code
+                    is_redirect = 300 <= status_code < 400
+                    is_broken = status_code >= 400
+
+                    if is_redirect:
+                        location = response.headers.get("location")
+                        redirect_targets: list[str] = []
+                        if location:
+                            raw_next_url = urljoin(fetch_url, location.strip())
+                            target_url = normalize_url(raw_next_url)
+                            if target_url:
+                                try:
+                                    await validator(raw_next_url)
+                                except URLValidationError:
+                                    # Block SSRF redirect targets silently and mark broken
+                                    return _FetchOutcome(
+                                        node=PageNode(
+                                            id=url,
+                                            url=url,
+                                            path=extract_display_path(url),
+                                            title=f"Redirect blocked ({status_code})",
+                                            meta_description="Redirect target blocked by SSRF policy.",
+                                            status_code=status_code,
+                                            depth=depth,
+                                            is_redirect=True,
+                                            is_broken=True,
+                                        ),
+                                        discovered_internal_links=[],
+                                        landmark_only_targets=set(),
+                                    )
+
+                                # Follow trailing-slash / canonical self-redirects transparently
+                                if (
+                                    target_url == url
+                                    and raw_next_url != fetch_url
+                                    and hop < max_canonical_hops
+                                ):
+                                    fetch_url = raw_next_url
+                                    continue
+
+                                if (
+                                    target_url != url
+                                    and is_same_domain(target_url, root_url)
+                                    and not is_excluded_resource(target_url)
+                                ):
+                                    redirect_targets.append(target_url)
+
+                        return _FetchOutcome(
+                            node=PageNode(
+                                id=url,
+                                url=url,
+                                path=extract_display_path(url),
+                                title=f"Redirect ({status_code})",
+                                meta_description=(
+                                    f"Redirects to {redirect_targets[0]}"
+                                    if redirect_targets
+                                    else ""
+                                ),
+                                status_code=status_code,
+                                depth=depth,
+                                out_degree=len(redirect_targets),
+                                is_redirect=True,
+                                is_broken=False,
+                            ),
+                            discovered_internal_links=redirect_targets,
+                            landmark_only_targets=set(),
+                        )
+
+                    content_type = response.headers.get("content-type", "").lower()
+                    if (
+                        "text/html" in content_type
+                        or "application/xhtml+xml" in content_type
+                    ):
+                        html = await _read_bounded_html(response)
+                        parsed = parse_html_document(html, fetch_url, root_url)
+                        return _FetchOutcome(
+                            node=PageNode(
+                                id=url,
+                                url=url,
+                                path=extract_display_path(url),
+                                title=parsed.title,
+                                meta_description=parsed.meta_description,
+                                status_code=status_code,
+                                depth=depth,
+                                canonical_url=parsed.canonical_url,
+                                headings=parsed.headings,
+                                out_degree=len(parsed.internal_links),
+                                external_link_count=parsed.external_link_count,
+                                external_links=parsed.external_links,
+                                is_redirect=False,
+                                is_broken=is_broken,
+                            ),
+                            discovered_internal_links=parsed.internal_links,
+                            landmark_only_targets=parsed.landmark_only_targets,
+                        )
+
                     return _FetchOutcome(
                         node=PageNode(
                             id=url,
                             url=url,
                             path=extract_display_path(url),
-                            title=parsed.title,
-                            meta_description=parsed.meta_description,
+                            title="",
+                            meta_description="",
                             status_code=status_code,
                             depth=depth,
-                            canonical_url=parsed.canonical_url,
-                            headings=parsed.headings,
-                            out_degree=len(parsed.internal_links),
-                            external_link_count=parsed.external_link_count,
-                            external_links=parsed.external_links,
                             is_redirect=False,
                             is_broken=is_broken,
                         ),
-                        discovered_internal_links=parsed.internal_links,
-                        landmark_only_targets=parsed.landmark_only_targets,
+                        discovered_internal_links=[],
+                        landmark_only_targets=set(),
                     )
-
-                # Non-HTML response (e.g., plain text or error without HTML)
-                return _FetchOutcome(
-                    node=PageNode(
-                        id=url,
-                        url=url,
-                        path=extract_display_path(url),
-                        title="",
-                        meta_description="",
-                        status_code=status_code,
-                        depth=depth,
-                        is_redirect=False,
-                        is_broken=is_broken,
-                    ),
-                    discovered_internal_links=[],
-                    landmark_only_targets=set(),
-                )
         except (httpx.HTTPError, asyncio.TimeoutError):
             return _FetchOutcome(
                 node=PageNode(
@@ -364,6 +388,22 @@ async def _fetch_single_page(
                 discovered_internal_links=[],
                 landmark_only_targets=set(),
             )
+
+        return _FetchOutcome(
+            node=PageNode(
+                id=url,
+                url=url,
+                path=extract_display_path(url),
+                title="",
+                meta_description="",
+                status_code=0,
+                depth=depth,
+                is_redirect=False,
+                is_broken=True,
+            ),
+            discovered_internal_links=[],
+            landmark_only_targets=set(),
+        )
 
 
 async def crawl_site(

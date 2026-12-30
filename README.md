@@ -4,6 +4,9 @@
 
 URLを入力するだけで内部ページを非同期クロールし、ページ階層・内部リンク関係・見出し構造（H1〜H6）・リンク切れ・孤立ページ・重複タイトルなどをリアルタイムに可視化・分析します。
 
+- **Production Frontend (Vercel):** https://web-archaeologist.vercel.app
+- **Production Backend API (Google Cloud Run):** https://web-archaeologist-api-384471056146.asia-northeast1.run.app
+
 ---
 
 ## 主な機能
