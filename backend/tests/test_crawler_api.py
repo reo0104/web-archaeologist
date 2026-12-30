@@ -151,3 +151,53 @@ def test_api_health_and_ssrf_rejection():
         params={"url": "file:///etc/passwd"},
     )
     assert invalid_scheme.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_crawl_follows_trailing_slash_canonical_redirect_and_resolves_relative_links():
+    pages = {
+        "https://docs.test/v3": (301, {"location": "/v3/"}, ""),
+        "https://docs.test/v3/": (
+            200,
+            {"content-type": "text/html"},
+            "<html><head><title>Docs v3</title></head><body><h1>Docs v3</h1><a href='guide.html'>Guide</a></body></html>",
+        ),
+        "https://docs.test/v3/guide.html": (
+            200,
+            {"content-type": "text/html"},
+            "<html><head><title>Guide</title></head><body><h1>Guide</h1><a href='./'>Back</a></body></html>",
+        ),
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        if url_str in pages:
+            status, headers, body = pages[url_str]
+            return httpx.Response(status_code=status, headers=headers, text=body)
+        return httpx.Response(status_code=404, text="not found")
+
+    async def mock_validator(raw_url: str) -> str:
+        norm = normalize_url(raw_url)
+        if norm and norm.startswith("https://docs.test"):
+            return norm
+        return await validate_url_ssrf(raw_url)
+
+    transport = httpx.MockTransport(handler)
+    events: list[tuple[str, dict]] = []
+    async for event_name, payload in crawl_site(
+        url="https://docs.test/v3/",
+        max_pages=10,
+        max_depth=2,
+        transport=transport,
+        ssrf_validator=mock_validator,
+    ):
+        events.append((event_name, payload))
+
+    result = events[-1][1]
+    nodes_by_id = {n["id"]: n for n in result["nodes"]}
+    assert "https://docs.test/v3" in nodes_by_id
+    assert "https://docs.test/v3/guide.html" in nodes_by_id
+    assert nodes_by_id["https://docs.test/v3"]["status_code"] == 200
+    assert nodes_by_id["https://docs.test/v3"]["title"] == "Docs v3"
+    assert nodes_by_id["https://docs.test/v3/guide.html"]["depth"] == 1
+
