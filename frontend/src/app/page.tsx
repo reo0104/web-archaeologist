@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
-import { AlertCircle, Compass, Sparkles } from "lucide-react";
+import { AlertCircle, Compass, HelpCircle, Info, Sparkles, X } from "lucide-react";
 import ControlPanel from "@/components/ControlPanel";
 import GraphCanvas, { type GraphFocusRequest } from "@/components/GraphCanvas";
 import HeaderBar from "@/components/HeaderBar";
+import HelpModal from "@/components/HelpModal";
 import NodeDetailPanel from "@/components/NodeDetailPanel";
 import SiteAnalyticsModal from "@/components/SiteAnalyticsModal";
 import { useCrawlStream } from "@/hooks/useCrawlStream";
@@ -31,6 +32,8 @@ export default function HomePage() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<GraphFocusRequest | null>(null);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [showGraphHint, setShowGraphHint] = useState(true);
 
   // Exploration controls
   const [searchQuery, setSearchQuery] = useState("");
@@ -138,22 +141,28 @@ export default function HomePage() {
     setSelectedNodeId(node ? node.id : null);
   }, []);
 
-  const handleFocusAndSelectNode = useCallback(
+  const handleFocusOnly = useCallback(
     (nodeId: string) => {
-      // If the target node is currently filtered out, reset filters so camera can reach it
       const isVisible = visibleNodes.some((n) => n.id === nodeId);
       if (!isVisible && nodesById.has(nodeId)) {
         setStatusFilter("all");
         setDepthFilter(null);
       }
-      setSelectedNodeId(nodeId);
       setFocusRequest({ nodeId, nonce: Date.now() });
     },
     [visibleNodes, nodesById]
   );
 
+  const handleFocusAndSelectNode = useCallback(
+    (nodeId: string) => {
+      handleFocusOnly(nodeId);
+      setSelectedNodeId(nodeId);
+    },
+    [handleFocusOnly]
+  );
+
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#0B0F19]">
+    <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#0B0F19]">
       <HeaderBar
         urlInput={urlInput}
         onUrlInputChange={setUrlInput}
@@ -168,14 +177,33 @@ export default function HomePage() {
         onStartCrawl={() => void handleStartCrawl()}
         onStopCrawl={stopCrawl}
         onOpenAnalytics={() => setAnalyticsOpen(true)}
+        onOpenHelp={() => setHelpOpen(true)}
       />
 
       <main className="relative flex-1 overflow-hidden">
         {/* Error toast */}
         {error && (
-          <div className="pointer-events-auto absolute left-1/2 top-4 z-30 flex max-w-lg -translate-x-1/2 items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/90 px-4 py-2.5 text-xs text-rose-200 shadow-2xl backdrop-blur-md">
+          <div className="pointer-events-auto absolute left-3 right-3 top-3 z-30 mx-auto flex max-w-lg items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/92 px-3.5 py-2.5 text-xs text-rose-200 shadow-2xl backdrop-blur-md sm:left-1/2 sm:right-auto sm:-translate-x-1/2">
             <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
             <span className="break-words">{error}</span>
+          </div>
+        )}
+
+        {/* Quick first-time graph hint pill */}
+        {nodes.length > 0 && showGraphHint && !error && (
+          <div className="pointer-events-auto absolute left-3 right-16 top-3 z-10 flex max-w-md items-center gap-2 rounded-full border border-slate-700/80 bg-[#111827]/88 px-3 py-1.5 text-[11px] text-slate-300 shadow-lg backdrop-blur-md md:left-1/2 md:right-auto md:-translate-x-1/2">
+            <Info className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+            <span className="truncate">
+              ノードをタップで詳細表示・ドラッグで移動・ピンチ/ホイールで拡大
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowGraphHint(false)}
+              aria-label="操作ヒントを閉じる"
+              className="ml-auto shrink-0 rounded-full p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
           </div>
         )}
 
@@ -193,17 +221,33 @@ export default function HomePage() {
 
         {/* Idle welcome overlay */}
         {status === "idle" && nodes.length === 0 && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
-            <div className="pointer-events-auto max-w-lg rounded-2xl border border-[#1F2937] bg-[#111827]/80 px-8 py-7 text-center shadow-2xl backdrop-blur-md">
-              <div className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30">
-                <Compass className="h-6 w-6" />
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-y-auto p-4">
+            <div className="pointer-events-auto max-h-full w-full max-w-lg overflow-y-auto rounded-2xl border border-[#1F2937] bg-[#111827]/85 px-5 py-6 text-center shadow-2xl backdrop-blur-md sm:px-8 sm:py-7">
+              <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30 sm:h-12 sm:w-12">
+                <Compass className="h-5 w-5 sm:h-6 sm:w-6" />
               </div>
-              <h1 className="text-lg font-semibold tracking-tight text-slate-100">
+              <h1 className="text-base font-semibold tracking-tight text-slate-100 sm:text-lg">
                 Webを読むのではなく、構造そのものを発掘する
               </h1>
               <p className="mt-2 text-xs leading-relaxed text-slate-400">
-                URLを入力して「発掘開始」をクリックすると、内部ページを非同期クロールし、リンク関係・階層構造・見出しツリー・リンク切れをリアルタイムにネットワークグラフとして可視化します。
+                URLを入力して「発掘」を押すと、内部ページを非同期クロールし、リンク関係・階層構造・見出しツリー・リンク切れをネットワークグラフとして可視化します。
               </p>
+
+              {/* Quick 3-point summary for first-time visitors */}
+              <div className="mt-4 grid grid-cols-3 gap-2 text-left text-[10px] sm:text-[11px]">
+                <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-2.5">
+                  <div className="font-semibold text-amber-300">1. リアルタイム描画</div>
+                  <div className="mt-0.5 text-slate-400">発掘したページが即座に繋がる</div>
+                </div>
+                <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-2.5">
+                  <div className="font-semibold text-cyan-300">2. 共通ナビ除外</div>
+                  <div className="mt-0.5 text-slate-400">ヘッダー等の毛玉化を自動解消</div>
+                </div>
+                <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-2.5">
+                  <div className="font-semibold text-indigo-300">3. 構造レポート</div>
+                  <div className="mt-0.5 text-slate-400">リンク切れ・孤立・重複を一括確認</div>
+                </div>
+              </div>
 
               <div className="mt-5 border-t border-slate-800/80 pt-4">
                 <div className="mb-2 flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
@@ -216,18 +260,29 @@ export default function HomePage() {
                       key={sample.url}
                       type="button"
                       onClick={() => void handleStartCrawl(sample.url)}
-                      className="rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs text-slate-200 transition hover:border-amber-400/60 hover:bg-slate-800 hover:text-amber-300"
+                      className="rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 py-2 text-xs text-slate-200 transition hover:border-amber-400/60 hover:bg-slate-800 hover:text-amber-300 sm:py-1.5"
                     >
                       {sample.label}
                     </button>
                   ))}
                 </div>
               </div>
+
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={() => setHelpOpen(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-400 transition hover:text-amber-300"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                  詳しい使い方・操作ガイドを見る
+                </button>
+              </div>
             </div>
           </div>
         )}
 
-        {/* Bottom-left floating control panel */}
+        {/* Bottom-left floating control panel (collapsible pill on mobile) */}
         {nodes.length > 0 && (
           <ControlPanel
             searchQuery={searchQuery}
@@ -246,13 +301,14 @@ export default function HomePage() {
           />
         )}
 
-        {/* Right slide-over detail panel */}
+        {/* Right slide-over (desktop) / Bottom sheet (mobile) detail panel */}
         <NodeDetailPanel
           node={selectedNode}
           allNodesById={nodesById}
           edges={edges}
           onClose={() => setSelectedNodeId(null)}
           onNavigateToNode={handleFocusAndSelectNode}
+          onFocusNodeOnly={handleFocusOnly}
         />
 
         {/* Site Analytics Modal */}
@@ -263,6 +319,9 @@ export default function HomePage() {
           nodesById={nodesById}
           onSelectAndFocusNode={handleFocusAndSelectNode}
         />
+
+        {/* Usage & Controls Help Modal */}
+        <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
       </main>
     </div>
   );

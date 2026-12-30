@@ -335,7 +335,8 @@ export default function GraphCanvasInner({
   const drawPointerArea = useCallback(
     (nodeObj: ForcePageNode, color: string, ctx: CanvasRenderingContext2D) => {
       const node = nodeObj as ForcePageNode & PageNode;
-      const radius = getNodeRadius(node) + 4;
+      // Generous hit area improves tap accuracy on mobile touchscreens
+      const radius = getNodeRadius(node) + 7;
       ctx.fillStyle = color;
       ctx.beginPath();
       ctx.arc(node.x ?? 0, node.y ?? 0, radius, 0, 2 * Math.PI);
@@ -394,7 +395,7 @@ export default function GraphCanvasInner({
   return (
     <div
       ref={containerRef}
-      className="relative h-full w-full overflow-hidden archaeologist-grid-bg"
+      className="relative h-full w-full touch-none overflow-hidden archaeologist-grid-bg"
     >
       <ForceGraph2D
         ref={fgRef}
@@ -433,11 +434,11 @@ export default function GraphCanvasInner({
         enablePanInteraction={true}
       />
 
-      {/* Bottom-right canvas zoom controls */}
+      {/* Canvas zoom controls: top-right on mobile (avoids bottom sheets/pills), bottom-right on desktop */}
       {nodes.length > 0 && (
         <div
-          className={`pointer-events-auto absolute bottom-5 z-10 flex flex-col gap-1.5 rounded-xl border border-slate-800/90 bg-[#111827]/85 p-1.5 shadow-xl backdrop-blur-md transition-[right] duration-200 ${
-            selectedNodeId ? "right-[380px]" : "right-5"
+          className={`pointer-events-auto absolute right-3 top-3 z-10 flex flex-col gap-1 rounded-xl border border-slate-800/90 bg-[#111827]/88 p-1.5 shadow-xl backdrop-blur-md transition-[right] duration-200 md:bottom-5 md:top-auto ${
+            selectedNodeId ? "md:right-[380px]" : "md:right-5"
           }`}
         >
           <button
@@ -445,7 +446,7 @@ export default function GraphCanvasInner({
             onClick={handleZoomIn}
             title="ズームイン"
             aria-label="ズームイン"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white active:bg-slate-700 md:h-8 md:w-8"
           >
             <Plus className="h-4 w-4" />
           </button>
@@ -454,7 +455,7 @@ export default function GraphCanvasInner({
             onClick={handleZoomOut}
             title="ズームアウト"
             aria-label="ズームアウト"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white active:bg-slate-700 md:h-8 md:w-8"
           >
             <Minus className="h-4 w-4" />
           </button>
@@ -464,7 +465,7 @@ export default function GraphCanvasInner({
             onClick={handleZoomFit}
             title="全体を表示"
             aria-label="全体を表示"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white active:bg-slate-700 md:h-8 md:w-8"
           >
             <Maximize2 className="h-4 w-4" />
           </button>

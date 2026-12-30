@@ -12,6 +12,7 @@ import {
   Unlink,
   X,
 } from "lucide-react";
+import HelpTooltip from "@/components/HelpTooltip";
 import type { PageNode, SiteSummary } from "@/types/graph";
 
 interface SiteAnalyticsModalProps {
@@ -23,6 +24,29 @@ interface SiteAnalyticsModalProps {
 }
 
 type AnalyticsTab = "top" | "broken" | "redirect" | "orphan" | "duplicate";
+
+const TAB_HELP: Record<AnalyticsTab, { title: string; content: string }> = {
+  top: {
+    title: "被リンク上位ページ",
+    content: "サイト内の他ページから最も多くリンクされている重要ページ（ハブ）上位10件です。",
+  },
+  broken: {
+    title: "リンク切れページ",
+    content: "HTTPステータス400以上（404/500等）またはタイムアウト・接続失敗となったページ一覧です。",
+  },
+  redirect: {
+    title: "リダイレクトページ",
+    content: "301/302等のリダイレクト応答を返したURLです。古い内部リンクの整理に役立ちます。",
+  },
+  orphan: {
+    title: "孤立ページ",
+    content: "起点URLを除き、発掘された他ページからの被内部リンクが0件のページです。",
+  },
+  duplicate: {
+    title: "重複タイトル",
+    content: "同一の <title> を持つページ群です。SEO改善やテンプレート設定漏れの検知に有効です。",
+  },
+};
 
 export default function SiteAnalyticsModal({
   open,
@@ -93,9 +117,11 @@ export default function SiteAnalyticsModal({
     },
   ];
 
+  const currentTabHelp = TAB_HELP[activeTab];
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
@@ -103,19 +129,19 @@ export default function SiteAnalyticsModal({
         aria-modal="true"
         aria-labelledby="analytics-modal-title"
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#1F2937] bg-[#111827] shadow-2xl"
+        className="flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl border border-[#1F2937] bg-[#111827] shadow-2xl sm:rounded-2xl"
       >
         {/* Modal Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
+        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3.5 sm:px-6 sm:py-4">
           <div>
             <h2
               id="analytics-modal-title"
-              className="text-base font-semibold text-slate-100"
+              className="text-sm font-semibold text-slate-100 sm:text-base"
             >
               サイト構造分析レポート
             </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              各項目をクリックするとグラフ上の対象ページへ移動します
+            <p className="mt-0.5 text-[11px] text-slate-400 sm:text-xs">
+              項目をタップするとグラフ上の対象ページへ移動します
             </p>
           </div>
           <button
@@ -129,17 +155,17 @@ export default function SiteAnalyticsModal({
         </div>
 
         {/* Summary KPI Cards */}
-        <div className="grid grid-cols-2 gap-3 border-b border-slate-800/80 bg-slate-950/40 px-6 py-4 sm:grid-cols-4">
-          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-3">
-            <div className="text-[11px] text-slate-400">総ページ数</div>
-            <div className="mt-1 font-mono text-2xl font-bold text-slate-100">
+        <div className="grid grid-cols-2 gap-2.5 border-b border-slate-800/80 bg-slate-950/40 px-4 py-3 sm:grid-cols-4 sm:gap-3 sm:px-6 sm:py-4">
+          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-2.5 sm:p-3">
+            <div className="text-[10px] text-slate-400 sm:text-[11px]">総ページ数</div>
+            <div className="mt-0.5 font-mono text-xl font-bold text-slate-100 sm:mt-1 sm:text-2xl">
               {summary.total_pages}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-3">
-            <div className="text-[11px] text-slate-400">総内部リンク数</div>
-            <div className="mt-1 flex items-baseline gap-1.5">
-              <span className="font-mono text-2xl font-bold text-cyan-400">
+          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-2.5 sm:p-3">
+            <div className="text-[10px] text-slate-400 sm:text-[11px]">総内部リンク数</div>
+            <div className="mt-0.5 flex items-baseline gap-1.5 sm:mt-1">
+              <span className="font-mono text-xl font-bold text-cyan-400 sm:text-2xl">
                 {summary.total_internal_links}
               </span>
               <span className="text-[10px] text-slate-500">
@@ -147,55 +173,62 @@ export default function SiteAnalyticsModal({
               </span>
             </div>
           </div>
-          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-3">
-            <div className="flex items-center gap-1 text-[11px] text-slate-400">
+          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-2.5 sm:p-3">
+            <div className="flex items-center gap-1 text-[10px] text-slate-400 sm:text-[11px]">
               <GitBranch className="h-3 w-3 text-indigo-400" />
               最大階層
             </div>
-            <div className="mt-1 font-mono text-2xl font-bold text-indigo-400">
+            <div className="mt-0.5 font-mono text-xl font-bold text-indigo-400 sm:mt-1 sm:text-2xl">
               {summary.max_depth_reached}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-3">
-            <div className="flex items-center gap-1 text-[11px] text-slate-400">
+          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-2.5 sm:p-3">
+            <div className="flex items-center gap-1 text-[10px] text-slate-400 sm:text-[11px]">
               <Clock className="h-3 w-3 text-amber-400" />
               発掘時間
             </div>
-            <div className="mt-1 font-mono text-2xl font-bold text-amber-400">
+            <div className="mt-0.5 font-mono text-xl font-bold text-amber-400 sm:mt-1 sm:text-2xl">
               {summary.crawl_duration_sec}
               <span className="ml-0.5 text-xs font-normal text-slate-400">秒</span>
             </div>
           </div>
         </div>
 
-        {/* Tabs */}
-        <div className="flex flex-wrap gap-1.5 border-b border-slate-800 px-6 py-3">
-          {tabs.map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                  isActive
-                    ? "bg-slate-800 text-white ring-1 ring-slate-600"
-                    : "text-slate-400 hover:bg-slate-900 hover:text-slate-200"
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span
-                  className={`rounded-full bg-slate-950/80 px-1.5 py-0.5 font-mono text-[10px] ${tab.tone}`}
+        {/* Horizontal scrollable tabs on mobile */}
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5 sm:px-6 sm:py-3">
+          <div className="no-scrollbar flex flex-1 items-center gap-1.5 overflow-x-auto whitespace-nowrap">
+            {tabs.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                    isActive
+                      ? "bg-slate-800 text-white ring-1 ring-slate-600"
+                      : "text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                  }`}
                 >
-                  {tab.count}
-                </span>
-              </button>
-            );
-          })}
+                  <span>{tab.label}</span>
+                  <span
+                    className={`rounded-full bg-slate-950/80 px-1.5 py-0.5 font-mono text-[10px] ${tab.tone}`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <HelpTooltip
+            title={currentTabHelp.title}
+            content={currentTabHelp.content}
+            ariaLabel={`${currentTabHelp.title}の説明`}
+          />
         </div>
 
         {/* Tab Content */}
-        <div className="dark-scrollbar flex-1 overflow-y-auto px-6 py-4">
+        <div className="dark-scrollbar flex-1 overflow-y-auto px-4 py-3.5 sm:px-6 sm:py-4">
           {activeTab === "top" && (
             <div className="space-y-2">
               {summary.top_linked_pages.length > 0 ? (
@@ -316,7 +349,7 @@ export default function SiteAnalyticsModal({
                           key={url}
                           type="button"
                           onClick={() => handleJump(url)}
-                          className="block w-full truncate rounded-lg bg-slate-900/80 px-2.5 py-1.5 text-left font-mono text-[11px] text-slate-300 transition hover:bg-slate-800 hover:text-cyan-300"
+                          className="block w-full truncate rounded-lg bg-slate-900/80 px-2.5 py-2 text-left font-mono text-[11px] text-slate-300 transition hover:bg-slate-800 hover:text-cyan-300 sm:py-1.5"
                         >
                           {url}
                         </button>
@@ -381,7 +414,7 @@ function UrlIssueList({
             key={url}
             type="button"
             onClick={() => onJump(url)}
-            className="group flex w-full items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-left transition hover:border-slate-600 hover:bg-slate-900"
+            className="group flex w-full items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-3 text-left transition hover:border-slate-600 hover:bg-slate-900 sm:py-2.5"
           >
             <div className="min-w-0 flex-1">
               <div className="truncate text-xs font-medium text-slate-200 group-hover:text-white">

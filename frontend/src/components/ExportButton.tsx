@@ -140,7 +140,7 @@ export default function ExportButton({ crawlResult, disabled }: ExportButtonProp
       </button>
 
       {open && !isDisabled && (
-        <div className="absolute right-0 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-700/90 bg-[#111827]/95 p-1 shadow-2xl backdrop-blur-md">
+        <div className="absolute right-0 z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-700/90 bg-[#111827]/95 p-1 shadow-2xl backdrop-blur-md">
           <button
             type="button"
             onClick={handleExportJson}
