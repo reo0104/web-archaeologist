@@ -1,0 +1,400 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  Award,
+  Clock,
+  Copy,
+  GitBranch,
+  Link2Off,
+  Redo2,
+  Unlink,
+  X,
+} from "lucide-react";
+import type { PageNode, SiteSummary } from "@/types/graph";
+
+interface SiteAnalyticsModalProps {
+  open: boolean;
+  onClose: () => void;
+  summary: SiteSummary | null;
+  nodesById: Map<string, PageNode>;
+  onSelectAndFocusNode: (nodeId: string) => void;
+}
+
+type AnalyticsTab = "top" | "broken" | "redirect" | "orphan" | "duplicate";
+
+export default function SiteAnalyticsModal({
+  open,
+  onClose,
+  summary,
+  nodesById,
+  onSelectAndFocusNode,
+}: SiteAnalyticsModalProps) {
+  const [activeTab, setActiveTab] = useState<AnalyticsTab>("top");
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [open, onClose]);
+
+  if (!open || !summary) return null;
+
+  const duplicateEntries = Object.entries(summary.duplicate_titles);
+  const maxInDegree = Math.max(
+    1,
+    ...summary.top_linked_pages.map((p) => p.in_degree)
+  );
+
+  const handleJump = (url: string) => {
+    onSelectAndFocusNode(url);
+    onClose();
+  };
+
+  const tabs: {
+    id: AnalyticsTab;
+    label: string;
+    count: number;
+    tone: string;
+  }[] = [
+    {
+      id: "top",
+      label: "被リンク上位",
+      count: summary.top_linked_pages.length,
+      tone: "text-amber-300",
+    },
+    {
+      id: "broken",
+      label: "リンク切れ",
+      count: summary.broken_pages.length,
+      tone: summary.broken_pages.length > 0 ? "text-rose-300" : "text-slate-400",
+    },
+    {
+      id: "redirect",
+      label: "リダイレクト",
+      count: summary.redirect_pages.length,
+      tone: summary.redirect_pages.length > 0 ? "text-amber-300" : "text-slate-400",
+    },
+    {
+      id: "orphan",
+      label: "孤立ページ",
+      count: summary.orphan_pages.length,
+      tone: summary.orphan_pages.length > 0 ? "text-purple-300" : "text-slate-400",
+    },
+    {
+      id: "duplicate",
+      label: "重複タイトル",
+      count: duplicateEntries.length,
+      tone: duplicateEntries.length > 0 ? "text-cyan-300" : "text-slate-400",
+    },
+  ];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="analytics-modal-title"
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#1F2937] bg-[#111827] shadow-2xl"
+      >
+        {/* Modal Header */}
+        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
+          <div>
+            <h2
+              id="analytics-modal-title"
+              className="text-base font-semibold text-slate-100"
+            >
+              サイト構造分析レポート
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              各項目をクリックするとグラフ上の対象ページへ移動します
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="モーダルを閉じる"
+            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Summary KPI Cards */}
+        <div className="grid grid-cols-2 gap-3 border-b border-slate-800/80 bg-slate-950/40 px-6 py-4 sm:grid-cols-4">
+          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-3">
+            <div className="text-[11px] text-slate-400">総ページ数</div>
+            <div className="mt-1 font-mono text-2xl font-bold text-slate-100">
+              {summary.total_pages}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-3">
+            <div className="text-[11px] text-slate-400">総内部リンク数</div>
+            <div className="mt-1 flex items-baseline gap-1.5">
+              <span className="font-mono text-2xl font-bold text-cyan-400">
+                {summary.total_internal_links}
+              </span>
+              <span className="text-[10px] text-slate-500">
+                (共通 {summary.boilerplate_link_count})
+              </span>
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-3">
+            <div className="flex items-center gap-1 text-[11px] text-slate-400">
+              <GitBranch className="h-3 w-3 text-indigo-400" />
+              最大階層
+            </div>
+            <div className="mt-1 font-mono text-2xl font-bold text-indigo-400">
+              {summary.max_depth_reached}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-[#111827]/90 p-3">
+            <div className="flex items-center gap-1 text-[11px] text-slate-400">
+              <Clock className="h-3 w-3 text-amber-400" />
+              発掘時間
+            </div>
+            <div className="mt-1 font-mono text-2xl font-bold text-amber-400">
+              {summary.crawl_duration_sec}
+              <span className="ml-0.5 text-xs font-normal text-slate-400">秒</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Tabs */}
+        <div className="flex flex-wrap gap-1.5 border-b border-slate-800 px-6 py-3">
+          {tabs.map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  isActive
+                    ? "bg-slate-800 text-white ring-1 ring-slate-600"
+                    : "text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`rounded-full bg-slate-950/80 px-1.5 py-0.5 font-mono text-[10px] ${tab.tone}`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Tab Content */}
+        <div className="dark-scrollbar flex-1 overflow-y-auto px-6 py-4">
+          {activeTab === "top" && (
+            <div className="space-y-2">
+              {summary.top_linked_pages.length > 0 ? (
+                summary.top_linked_pages.map((item, idx) => {
+                  const node = nodesById.get(item.url);
+                  const pct = Math.round((item.in_degree / maxInDegree) * 100);
+                  return (
+                    <button
+                      key={item.url}
+                      type="button"
+                      onClick={() => handleJump(item.url)}
+                      className="group block w-full rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-left transition hover:border-amber-500/40 hover:bg-slate-900"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-amber-500/15 font-mono text-xs font-semibold text-amber-300">
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-semibold text-slate-100 group-hover:text-amber-300">
+                              {node?.title || node?.path || item.url}
+                            </div>
+                            <div className="truncate font-mono text-[11px] text-slate-400">
+                              {item.url}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1 font-mono text-xs font-semibold text-amber-400">
+                          <Award className="h-3.5 w-3.5" />
+                          {item.in_degree}
+                        </div>
+                      </div>
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-amber-500 to-cyan-400"
+                          style={{ width: `${Math.max(4, pct)}%` }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })
+              ) : (
+                <EmptyState
+                  icon={<Award className="h-5 w-5 text-slate-500" />}
+                  text="対象ページがありません"
+                />
+              )}
+            </div>
+          )}
+
+          {activeTab === "broken" && (
+            <UrlIssueList
+              urls={summary.broken_pages}
+              nodesById={nodesById}
+              onJump={handleJump}
+              emptyText="リンク切れ（4xx/5xx/接続エラー）は検出されませんでした"
+              emptyIcon={<Link2Off className="h-5 w-5 text-emerald-400" />}
+              badge={(node) => (
+                <span className="rounded-md bg-rose-500/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-300">
+                  {node?.status_code === 0 ? "ERR" : (node?.status_code ?? "ERR")}
+                </span>
+              )}
+            />
+          )}
+
+          {activeTab === "redirect" && (
+            <UrlIssueList
+              urls={summary.redirect_pages}
+              nodesById={nodesById}
+              onJump={handleJump}
+              emptyText="リダイレクトページは検出されませんでした"
+              emptyIcon={<Redo2 className="h-5 w-5 text-emerald-400" />}
+              badge={(node) => (
+                <span className="rounded-md bg-amber-500/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-300">
+                  {node?.status_code ?? 301}
+                </span>
+              )}
+            />
+          )}
+
+          {activeTab === "orphan" && (
+            <UrlIssueList
+              urls={summary.orphan_pages}
+              nodesById={nodesById}
+              onJump={handleJump}
+              emptyText="孤立ページ（被リンク0）は検出されませんでした"
+              emptyIcon={<Unlink className="h-5 w-5 text-emerald-400" />}
+              badge={() => (
+                <span className="rounded-md bg-purple-500/20 px-2 py-0.5 text-[11px] font-medium text-purple-300">
+                  被リンク 0
+                </span>
+              )}
+            />
+          )}
+
+          {activeTab === "duplicate" && (
+            <div className="space-y-3">
+              {duplicateEntries.length > 0 ? (
+                duplicateEntries.map(([title, urls]) => (
+                  <div
+                    key={title}
+                    className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5"
+                  >
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Copy className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                        <span className="truncate text-xs font-semibold text-slate-100">
+                          {title}
+                        </span>
+                      </div>
+                      <span className="shrink-0 rounded-full bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+                        {urls.length} ページ
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      {urls.map((url) => (
+                        <button
+                          key={url}
+                          type="button"
+                          onClick={() => handleJump(url)}
+                          className="block w-full truncate rounded-lg bg-slate-900/80 px-2.5 py-1.5 text-left font-mono text-[11px] text-slate-300 transition hover:bg-slate-800 hover:text-cyan-300"
+                        >
+                          {url}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <EmptyState
+                  icon={<AlertTriangle className="h-5 w-5 text-emerald-400" />}
+                  text="重複タイトルは検出されませんでした"
+                />
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EmptyState({
+  icon,
+  text,
+}: {
+  icon: React.ReactNode;
+  text: string;
+}) {
+  return (
+    <div className="flex flex-col items-center justify-center rounded-xl border border-slate-800/80 bg-slate-950/40 py-10 text-center">
+      <div className="mb-2 rounded-full bg-slate-900 p-2.5">{icon}</div>
+      <p className="text-xs text-slate-400">{text}</p>
+    </div>
+  );
+}
+
+function UrlIssueList({
+  urls,
+  nodesById,
+  onJump,
+  emptyText,
+  emptyIcon,
+  badge,
+}: {
+  urls: string[];
+  nodesById: Map<string, PageNode>;
+  onJump: (url: string) => void;
+  emptyText: string;
+  emptyIcon: React.ReactNode;
+  badge: (node: PageNode | undefined) => React.ReactNode;
+}) {
+  if (urls.length === 0) {
+    return <EmptyState icon={emptyIcon} text={emptyText} />;
+  }
+
+  return (
+    <div className="space-y-1.5">
+      {urls.map((url) => {
+        const node = nodesById.get(url);
+        return (
+          <button
+            key={url}
+            type="button"
+            onClick={() => onJump(url)}
+            className="group flex w-full items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-left transition hover:border-slate-600 hover:bg-slate-900"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-medium text-slate-200 group-hover:text-white">
+                {node?.title || node?.path || url}
+              </div>
+              <div className="truncate font-mono text-[11px] text-slate-400">
+                {url}
+              </div>
+            </div>
+            <div className="shrink-0">{badge(node)}</div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
