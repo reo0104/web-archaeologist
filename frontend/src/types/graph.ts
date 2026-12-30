@@ -1,9 +1,12 @@
 // Shared data contract with backend/app/models.py
 
+export type StopReason = "completed" | "max_pages_reached" | "timeout" | "stopped";
+
 export interface CrawlRequest {
   url: string;
   max_pages: number; // Default: 50, hard limit: 100
   max_depth: number; // Default: 3,  hard limit: 5
+  exclude_locale_paths?: boolean;
 }
 
 export interface HeadingItem {
@@ -21,8 +24,8 @@ export interface PageNode {
   depth: number; // Shortest hop distance from root URL (0+)
   canonical_url: string | null;
   headings: HeadingItem[];
-  in_degree: number; // Internal incoming links
-  out_degree: number; // Internal outgoing links
+  in_degree: number; // Internal incoming links within crawled pages
+  out_degree: number; // Internal outgoing links within crawled pages
   external_link_count: number;
   external_links: string[]; // Up to 20 external links
   is_redirect: boolean;
@@ -48,9 +51,15 @@ export interface SiteSummary {
   broken_pages: string[];
   redirect_pages: string[];
   orphan_pages: string[];
+  content_orphan_pages: string[];
   duplicate_titles: Record<string, string[]>;
   top_linked_pages: TopLinkedPage[];
   crawl_duration_sec: number;
+  stop_reason: StopReason;
+  unvisited_queue_count: number;
+  skipped_external_link_count: number;
+  skipped_locale_link_count: number;
+  excluded_locale_paths: boolean;
 }
 
 export interface CrawlResult {
@@ -66,6 +75,8 @@ export interface CrawlProgress {
   crawled: number;
   queued: number;
   max_pages: number;
+  current_url?: string;
+  current_path?: string;
 }
 
 export type StatusFilter = "all" | "healthy" | "broken" | "redirect";

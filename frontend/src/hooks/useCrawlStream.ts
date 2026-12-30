@@ -9,6 +9,7 @@ import type {
   PageEdge,
   PageNode,
   SiteSummary,
+  StopReason,
 } from "@/types/graph";
 
 const DEFAULT_API_BASE_URL = "http://localhost:8080";
@@ -25,19 +26,35 @@ function buildPartialSummary(
   rootUrl: string,
   nodes: PageNode[],
   edges: PageEdge[],
-  durationSec: number
+  durationSec: number,
+  options: {
+    stopReason: StopReason;
+    unvisitedQueueCount: number;
+    excludedLocalePaths: boolean;
+  }
 ): SiteSummary {
   const brokenPages: string[] = [];
   const redirectPages: string[] = [];
   const orphanPages: string[] = [];
   const titleMap = new Map<string, string[]>();
+  const externalSet = new Set<string>();
+  const contentInDeg = new Map<string, number>();
   let maxDepth = 0;
+
+  for (const edge of edges) {
+    if (!edge.is_boilerplate) {
+      contentInDeg.set(edge.target, (contentInDeg.get(edge.target) ?? 0) + 1);
+    }
+  }
 
   for (const node of nodes) {
     if (node.depth > maxDepth) maxDepth = node.depth;
     if (node.is_broken) brokenPages.push(node.url);
     if (node.is_redirect) redirectPages.push(node.url);
     if (node.in_degree === 0 && node.id !== rootUrl) orphanPages.push(node.url);
+    for (const ext of node.external_links) {
+      externalSet.add(ext);
+    }
     const trimmed = node.title.trim();
     if (trimmed) {
       const existing = titleMap.get(trimmed);
@@ -48,6 +65,10 @@ function buildPartialSummary(
       }
     }
   }
+
+  const contentOrphanPages = nodes
+    .filter((n) => n.id !== rootUrl && (contentInDeg.get(n.id) ?? 0) === 0)
+    .map((n) => n.url);
 
   const duplicateTitles: Record<string, string[]> = {};
   for (const [title, urls] of titleMap.entries()) {
@@ -71,9 +92,15 @@ function buildPartialSummary(
     broken_pages: brokenPages,
     redirect_pages: redirectPages,
     orphan_pages: orphanPages,
+    content_orphan_pages: contentOrphanPages,
     duplicate_titles: duplicateTitles,
     top_linked_pages: topLinkedPages,
     crawl_duration_sec: Math.round(durationSec * 100) / 100,
+    stop_reason: options.stopReason,
+    unvisited_queue_count: options.unvisitedQueueCount,
+    skipped_external_link_count: externalSet.size,
+    skipped_locale_link_count: 0,
+    excluded_locale_paths: options.excludedLocalePaths,
   };
 }
 
@@ -86,9 +113,11 @@ export interface UseCrawlStreamReturn {
   progress: CrawlProgress | null;
   error: string | null;
   crawlResult: CrawlResult | null;
+  completionNonce: number;
   startCrawl: (request: CrawlRequest) => Promise<void>;
   stopCrawl: () => void;
   resetCrawl: () => void;
+  dismissError: () => void;
 }
 
 export function useCrawlStream(): UseCrawlStreamReturn {
@@ -100,21 +129,25 @@ export function useCrawlStream(): UseCrawlStreamReturn {
   const [progress, setProgress] = useState<CrawlProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [crawlResult, setCrawlResult] = useState<CrawlResult | null>(null);
+  const [completionNonce, setCompletionNonce] = useState(0);
 
   const abortRef = useRef<AbortController | null>(null);
   const startedAtRef = useRef<number>(0);
   const liveNodesRef = useRef<Map<string, PageNode>>(new Map());
   const liveEdgesRef = useRef<Map<string, PageEdge>>(new Map());
   const rootUrlRef = useRef<string | null>(null);
+  const latestProgressRef = useRef<CrawlProgress | null>(null);
+  const excludeLocaleRef = useRef<boolean>(false);
+  const hadNodesBeforeRunRef = useRef<boolean>(false);
+  const replacedPreviousDataRef = useRef<boolean>(false);
 
-  const finalizePartialState = useCallback(() => {
+  const finalizePartialState = useCallback((stopReason: StopReason) => {
     const nodeList = Array.from(liveNodesRef.current.values());
     const edgeList = Array.from(liveEdgesRef.current.values());
     if (nodeList.length === 0) {
       return;
     }
 
-    // Recompute degrees from collected edges so side panel & analytics remain accurate on manual stop
     const inDeg = new Map<string, number>();
     const outDeg = new Map<string, number>();
     for (const edge of edgeList) {
@@ -134,7 +167,12 @@ export function useCrawlStream(): UseCrawlStreamReturn {
       effectiveRoot,
       recomputedNodes,
       edgeList,
-      durationSec
+      durationSec,
+      {
+        stopReason,
+        unvisitedQueueCount: latestProgressRef.current?.queued ?? 0,
+        excludedLocalePaths: excludeLocaleRef.current,
+      }
     );
 
     setNodes(recomputedNodes);
@@ -146,6 +184,7 @@ export function useCrawlStream(): UseCrawlStreamReturn {
       edges: edgeList,
       summary: partialSummary,
     });
+    setCompletionNonce((n) => n + 1);
   }, []);
 
   const stopCrawl = useCallback(() => {
@@ -155,8 +194,12 @@ export function useCrawlStream(): UseCrawlStreamReturn {
     }
     setStatus((prev) => {
       if (prev === "crawling") {
-        finalizePartialState();
-        return "stopped";
+        if (replacedPreviousDataRef.current) {
+          finalizePartialState("stopped");
+          return "stopped";
+        }
+        // Stopped before any new data arrived: preserve previous completed view cleanly
+        return hadNodesBeforeRunRef.current ? "completed" : "idle";
       }
       return prev;
     });
@@ -170,6 +213,7 @@ export function useCrawlStream(): UseCrawlStreamReturn {
     liveNodesRef.current.clear();
     liveEdgesRef.current.clear();
     rootUrlRef.current = null;
+    latestProgressRef.current = null;
     setStatus("idle");
     setRootUrl(null);
     setNodes([]);
@@ -180,6 +224,10 @@ export function useCrawlStream(): UseCrawlStreamReturn {
     setCrawlResult(null);
   }, []);
 
+  const dismissError = useCallback(() => {
+    setError(null);
+  }, []);
+
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
@@ -187,38 +235,42 @@ export function useCrawlStream(): UseCrawlStreamReturn {
   }, []);
 
   const startCrawl = useCallback(async (request: CrawlRequest) => {
-    // Cancel any existing crawl first
     if (abortRef.current) {
       abortRef.current.abort();
     }
 
     const trimmedUrl = request.url.trim();
     if (!trimmedUrl) {
-      setError("URLを入力してください。");
-      setStatus("error");
+      setError("URLを入力してください（例: https://example.com）。");
+      setStatus((prev) => (prev === "idle" ? "error" : prev));
       return;
     }
 
     const controller = new AbortController();
     abortRef.current = controller;
     startedAtRef.current = performance.now();
-    liveNodesRef.current.clear();
-    liveEdgesRef.current.clear();
-    rootUrlRef.current = null;
+    excludeLocaleRef.current = Boolean(request.exclude_locale_paths);
+    hadNodesBeforeRunRef.current = liveNodesRef.current.size > 0;
+    replacedPreviousDataRef.current = false;
 
+    // Keep previous nodes/edges/summary intact until the new stream actually emits its first node
     setStatus("crawling");
     setError(null);
-    setRootUrl(null);
-    setNodes([]);
-    setEdges([]);
-    setSummary(null);
-    setCrawlResult(null);
-    setProgress({ crawled: 0, queued: 1, max_pages: request.max_pages });
+    const initialProgress: CrawlProgress = {
+      crawled: 0,
+      queued: 1,
+      max_pages: request.max_pages,
+      current_url: trimmedUrl,
+      current_path: "接続確認中...",
+    };
+    latestProgressRef.current = initialProgress;
+    setProgress(initialProgress);
 
     const params = new URLSearchParams({
       url: trimmedUrl,
       max_pages: String(request.max_pages),
       max_depth: String(request.max_depth),
+      exclude_locale_paths: request.exclude_locale_paths ? "true" : "false",
     });
 
     const endpoint = `${getApiBaseUrl()}/api/crawl/stream?${params.toString()}`;
@@ -231,24 +283,26 @@ export function useCrawlStream(): UseCrawlStreamReturn {
       });
 
       if (!response.ok) {
-        let message = `クロール開始に失敗しました (HTTP ${response.status})`;
+        let message = `クロールを開始できませんでした (HTTP ${response.status})`;
         try {
           const body = (await response.json()) as { detail?: string };
           if (body.detail) {
             message = body.detail;
           }
         } catch {
-          // Fallback to default message
+          // Fallback to generic message
         }
         setError(message);
-        setStatus("error");
+        setProgress(null);
+        setStatus(hadNodesBeforeRunRef.current ? "completed" : "error");
         abortRef.current = null;
         return;
       }
 
       if (!response.body) {
         setError("ストリームレスポンスを受信できませんでした。");
-        setStatus("error");
+        setProgress(null);
+        setStatus(hadNodesBeforeRunRef.current ? "completed" : "error");
         abortRef.current = null;
         return;
       }
@@ -257,6 +311,20 @@ export function useCrawlStream(): UseCrawlStreamReturn {
       const decoder = new TextDecoder("utf-8");
       let buffer = "";
       let receivedComplete = false;
+
+      const ensureFreshBuffers = () => {
+        if (!replacedPreviousDataRef.current) {
+          replacedPreviousDataRef.current = true;
+          liveNodesRef.current.clear();
+          liveEdgesRef.current.clear();
+          rootUrlRef.current = null;
+          setRootUrl(null);
+          setNodes([]);
+          setEdges([]);
+          setSummary(null);
+          setCrawlResult(null);
+        }
+      };
 
       const processEventBlock = (block: string) => {
         if (!block.trim()) return;
@@ -282,6 +350,7 @@ export function useCrawlStream(): UseCrawlStreamReturn {
         }
 
         if (eventName === "node") {
+          ensureFreshBuffers();
           const node = parsed as PageNode;
           if (!rootUrlRef.current && node.depth === 0) {
             rootUrlRef.current = node.id;
@@ -290,11 +359,11 @@ export function useCrawlStream(): UseCrawlStreamReturn {
           liveNodesRef.current.set(node.id, node);
           setNodes(Array.from(liveNodesRef.current.values()));
         } else if (eventName === "edge") {
+          ensureFreshBuffers();
           const edge = parsed as PageEdge;
           const key = `${edge.source}->${edge.target}`;
           if (!liveEdgesRef.current.has(key)) {
             liveEdgesRef.current.set(key, edge);
-            // Increment live in_degree on target node for progressive node sizing
             const targetNode = liveNodesRef.current.get(edge.target);
             if (targetNode) {
               liveNodesRef.current.set(edge.target, {
@@ -306,10 +375,13 @@ export function useCrawlStream(): UseCrawlStreamReturn {
             setEdges(Array.from(liveEdgesRef.current.values()));
           }
         } else if (eventName === "progress") {
-          setProgress(parsed as CrawlProgress);
+          const prog = parsed as CrawlProgress;
+          latestProgressRef.current = prog;
+          setProgress(prog);
         } else if (eventName === "complete") {
           const result = parsed as CrawlResult;
           receivedComplete = true;
+          replacedPreviousDataRef.current = true;
           rootUrlRef.current = result.root_url;
           liveNodesRef.current = new Map(result.nodes.map((n) => [n.id, n]));
           liveEdgesRef.current = new Map(
@@ -320,16 +392,20 @@ export function useCrawlStream(): UseCrawlStreamReturn {
           setEdges(result.edges);
           setSummary(result.summary);
           setCrawlResult(result);
-          setProgress({
+          const finalProg: CrawlProgress = {
             crawled: result.nodes.length,
             queued: 0,
             max_pages: request.max_pages,
-          });
+          };
+          latestProgressRef.current = finalProg;
+          setProgress(finalProg);
           setStatus("completed");
+          setCompletionNonce((n) => n + 1);
         } else if (eventName === "error") {
           const errPayload = parsed as { message?: string };
           setError(errPayload.message ?? "クロール中にエラーが発生しました。");
-          setStatus("error");
+          setProgress(null);
+          setStatus(hadNodesBeforeRunRef.current && !replacedPreviousDataRef.current ? "completed" : "error");
         }
       };
 
@@ -338,7 +414,6 @@ export function useCrawlStream(): UseCrawlStreamReturn {
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
 
-        // SSE events are separated by blank lines (\n\n or \r\n\r\n)
         const parts = buffer.split(/\r?\n\r?\n/);
         buffer = parts.pop() ?? "";
         for (const block of parts) {
@@ -351,20 +426,22 @@ export function useCrawlStream(): UseCrawlStreamReturn {
       }
 
       if (!receivedComplete && !controller.signal.aborted) {
-        finalizePartialState();
+        if (replacedPreviousDataRef.current) {
+          finalizePartialState("completed");
+        }
         setStatus((prev) => (prev === "error" ? "error" : "completed"));
       }
     } catch (err) {
       if (controller.signal.aborted) {
-        // User stopped the crawl explicitly
         return;
       }
       const message =
-        err instanceof Error
-          ? `サーバー接続エラー: ${err.message}`
+        err instanceof Error && err.message
+          ? "バックエンドAPIに接続できませんでした。ネットワーク状態を確認して再度お試しください。"
           : "サーバーに接続できませんでした。";
       setError(message);
-      setStatus("error");
+      setProgress(null);
+      setStatus(hadNodesBeforeRunRef.current && !replacedPreviousDataRef.current ? "completed" : "error");
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
@@ -381,8 +458,10 @@ export function useCrawlStream(): UseCrawlStreamReturn {
     progress,
     error,
     crawlResult,
+    completionNonce,
     startCrawl,
     stopCrawl,
     resetCrawl,
+    dismissError,
   };
 }
