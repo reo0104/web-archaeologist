@@ -144,13 +144,21 @@ def test_api_health_and_ssrf_rejection():
         params={"url": "http://127.0.0.1:8080/internal"},
     )
     assert blocked.status_code == 400
-    assert "blocked" in blocked.json()["detail"].lower()
+    assert "ブロック" in blocked.json()["detail"]
 
     invalid_scheme = client.get(
         "/api/crawl/stream",
         params={"url": "file:///etc/passwd"},
     )
     assert invalid_scheme.status_code == 400
+    assert "URLの形式" in invalid_scheme.json()["detail"]
+
+    malformed_host = client.get(
+        "/api/crawl/stream",
+        params={"url": "https://not-a-url"},
+    )
+    assert malformed_host.status_code == 400
+    assert "URLの形式" in malformed_host.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -200,4 +208,96 @@ async def test_crawl_follows_trailing_slash_canonical_redirect_and_resolves_rela
     assert nodes_by_id["https://docs.test/v3"]["status_code"] == 200
     assert nodes_by_id["https://docs.test/v3"]["title"] == "Docs v3"
     assert nodes_by_id["https://docs.test/v3/guide.html"]["depth"] == 1
+
+
+@pytest.mark.asyncio
+async def test_crawl_prioritizes_content_links_excludes_locales_and_reports_stop_reason():
+    pages = {
+        "https://docs.test/": (
+            200,
+            {"content-type": "text/html"},
+            """
+            <html>
+              <head><title>Home</title></head>
+              <body>
+                <header>
+                  <nav>
+                    <a href="/ja/">Japanese</a>
+                    <a href="/es/">Spanish</a>
+                    <a href="/nav-only-1">Nav 1</a>
+                    <a href="/nav-only-2">Nav 2</a>
+                  </nav>
+                </header>
+                <main>
+                  <a href="/tutorial">Tutorial</a>
+                  <a href="/guide">Guide</a>
+                  <a href="https://ext.example.org/a">Ext</a>
+                </main>
+              </body>
+            </html>
+            """,
+        ),
+        "https://docs.test/tutorial": (
+            200,
+            {"content-type": "text/html"},
+            "<html><head><title>Tutorial</title></head><body><h1>Tutorial</h1></body></html>",
+        ),
+        "https://docs.test/guide": (
+            200,
+            {"content-type": "text/html"},
+            "<html><head><title>Guide</title></head><body><h1>Guide</h1></body></html>",
+        ),
+        "https://docs.test/nav-only-1": (
+            200,
+            {"content-type": "text/html"},
+            "<html><head><title>Nav 1</title></head><body><h1>Nav 1</h1></body></html>",
+        ),
+        "https://docs.test/nav-only-2": (
+            200,
+            {"content-type": "text/html"},
+            "<html><head><title>Nav 2</title></head><body><h1>Nav 2</h1></body></html>",
+        ),
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        if url_str in pages:
+            status, headers, body = pages[url_str]
+            return httpx.Response(status_code=status, headers=headers, text=body)
+        return httpx.Response(status_code=404, text="not found")
+
+    async def mock_validator(raw_url: str) -> str:
+        norm = normalize_url(raw_url)
+        if norm and norm.startswith("https://docs.test"):
+            return norm
+        return await validate_url_ssrf(raw_url)
+
+    transport = httpx.MockTransport(handler)
+    events: list[tuple[str, dict]] = []
+    async for event_name, payload in crawl_site(
+        url="https://docs.test/",
+        max_pages=3,
+        max_depth=2,
+        exclude_locale_paths=True,
+        concurrency=1,
+        transport=transport,
+        ssrf_validator=mock_validator,
+    ):
+        events.append((event_name, payload))
+
+    result = events[-1][1]
+    node_ids = {n["id"] for n in result["nodes"]}
+    # Body links (/tutorial, /guide) must be crawled ahead of nav-only links within max_pages=3
+    assert node_ids == {
+        "https://docs.test/",
+        "https://docs.test/tutorial",
+        "https://docs.test/guide",
+    }
+    summary = result["summary"]
+    assert summary["stop_reason"] == "max_pages_reached"
+    assert summary["unvisited_queue_count"] == 2
+    assert summary["skipped_locale_link_count"] == 2
+    assert summary["skipped_external_link_count"] == 1
+    assert summary["excluded_locale_paths"] is True
+
 

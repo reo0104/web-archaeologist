@@ -50,8 +50,12 @@ async def crawl_stream(
     url: str = Query(..., min_length=1, description="Starting http(s) URL to crawl"),
     max_pages: int = Query(default=50, ge=1, le=HARD_MAX_PAGES),
     max_depth: int = Query(default=3, ge=0, le=HARD_MAX_DEPTH),
+    exclude_locale_paths: bool = Query(
+        default=False,
+        description="Skip alternate language path prefixes (e.g., /ja/, /es/, /zh/)",
+    ),
 ) -> StreamingResponse:
-    # Upfront URL & SSRF validation returns 400 before opening SSE stream
+    # Upfront URL & SSRF validation returns 400 with localized Japanese detail
     try:
         validated_url = await validate_url_ssrf(url)
     except (SSRFError, URLValidationError) as exc:
@@ -63,6 +67,7 @@ async def crawl_stream(
                 url=validated_url,
                 max_pages=max_pages,
                 max_depth=max_depth,
+                exclude_locale_paths=exclude_locale_paths,
             ):
                 if await request.is_disconnected():
                     break
@@ -71,10 +76,10 @@ async def crawl_stream(
             raise
         except (SSRFError, URLValidationError) as exc:
             yield _format_sse("error", {"message": str(exc)})
-        except Exception as exc:
+        except Exception:
             yield _format_sse(
                 "error",
-                {"message": f"Crawl failed unexpectedly: {exc}"},
+                {"message": "クロール処理中に予期しないエラーが発生しました。時間をおいて再度お試しください。"},
             )
 
     return StreamingResponse(

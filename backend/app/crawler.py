@@ -11,11 +11,12 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 
 from app.analyzer import analyze_crawl
-from app.models import HeadingItem, PageEdge, PageNode
+from app.models import HeadingItem, PageEdge, PageNode, StopReason
 from app.security import (
     SSRFError,
     URLValidationError,
     extract_display_path,
+    is_alternate_locale_path,
     is_excluded_resource,
     is_same_domain,
     normalize_url,
@@ -46,15 +47,28 @@ class ParsedPageData:
     internal_links: list[str] = field(default_factory=list)
     landmark_only_targets: set[str] = field(default_factory=set)
     external_links: list[str] = field(default_factory=list)
+    all_external_links: list[str] = field(default_factory=list)
     external_link_count: int = 0
+    skipped_locale_links: list[str] = field(default_factory=list)
 
 
 def _collapse_whitespace(text: str) -> str:
     return " ".join(text.split())
 
 
-def parse_html_document(html: str, page_url: str, root_url: str) -> ParsedPageData:
-    """Parse HTML to extract metadata, heading tree, internal/external links, and landmark flags."""
+def parse_html_document(
+    html: str,
+    page_url: str,
+    root_url: str,
+    *,
+    exclude_locale_paths: bool = False,
+) -> ParsedPageData:
+    """Parse HTML to extract metadata, heading tree, prioritized internal links, and landmark flags.
+
+    Internal links appearing in body/main content (outside header/nav/footer) are ordered
+    ahead of landmark-only links so BFS excavation prioritizes real content pages over
+    navigation menus and language switchers.
+    """
     soup = BeautifulSoup(html, "lxml")
 
     title = ""
@@ -102,11 +116,12 @@ def parse_html_document(html: str, page_url: str, root_url: str) -> ParsedPageDa
         if len(headings) >= MAX_HEADINGS_STORED:
             break
 
-    # Track whether each internal target appears inside/outside landmark tags
     internal_order: list[str] = []
     internal_seen: set[str] = set()
     appeared_in_landmark: set[str] = set()
     appeared_outside_landmark: set[str] = set()
+    skipped_locale_links: list[str] = []
+    skipped_locale_seen: set[str] = set()
 
     external_order: list[str] = []
     external_seen: set[str] = set()
@@ -126,6 +141,12 @@ def parse_html_document(html: str, page_url: str, root_url: str) -> ParsedPageDa
         if is_same_domain(normalized, root_url):
             if normalized == normalized_page_url or is_excluded_resource(normalized):
                 continue
+            if exclude_locale_paths and is_alternate_locale_path(normalized, root_url):
+                if normalized not in skipped_locale_seen:
+                    skipped_locale_seen.add(normalized)
+                    skipped_locale_links.append(normalized)
+                continue
+
             if normalized not in internal_seen:
                 internal_seen.add(normalized)
                 internal_order.append(normalized)
@@ -141,15 +162,22 @@ def parse_html_document(html: str, page_url: str, root_url: str) -> ParsedPageDa
 
     landmark_only_targets = appeared_in_landmark - appeared_outside_landmark
 
+    # Prioritize content links (outside header/nav/footer) before navigation-only links
+    content_links = [u for u in internal_order if u not in landmark_only_targets]
+    nav_only_links = [u for u in internal_order if u in landmark_only_targets]
+    prioritized_internal_links = content_links + nav_only_links
+
     return ParsedPageData(
         title=title,
         meta_description=meta_description,
         canonical_url=canonical_url,
         headings=headings,
-        internal_links=internal_order,
+        internal_links=prioritized_internal_links,
         landmark_only_targets=landmark_only_targets,
         external_links=external_order[:MAX_EXTERNAL_LINKS_STORED],
+        all_external_links=external_order,
         external_link_count=len(external_order),
+        skipped_locale_links=skipped_locale_links,
     )
 
 
@@ -176,12 +204,8 @@ async def _resolve_root_redirects(
     client: httpx.AsyncClient,
     validator: SSRFValidator,
     max_hops: int = 3,
-) -> tuple[str, httpx.Response | None, str | None]:
-    """Follow cross-scheme (http->https) or cross-host (apex->www) redirects on the root URL.
-
-    Every redirect hop is strictly checked for SSRF before following.
-    Returns (effective_root_url, optional_prefetched_response_text_not_used, error_or_none).
-    """
+) -> str:
+    """Follow cross-scheme (http->https) or cross-host (apex->www) redirects on the root URL."""
     current_url = initial_url
     for _ in range(max_hops):
         await validator(current_url)
@@ -190,28 +214,26 @@ async def _resolve_root_redirects(
                 if 300 <= resp.status_code < 400:
                     location = resp.headers.get("location")
                     if not location:
-                        return current_url, None, None
+                        return current_url
                     next_url = normalize_url(location, base_url=current_url)
                     if not next_url or next_url == current_url:
-                        return current_url, None, None
-                    # Validate redirect target against SSRF
+                        return current_url
                     await validator(next_url)
 
                     cur_parsed = urlparse(current_url)
                     nxt_parsed = urlparse(next_url)
-                    # Follow root canonicalization redirects (http->https, apex<->www, same path)
                     if cur_parsed.netloc != nxt_parsed.netloc or (
                         cur_parsed.scheme != nxt_parsed.scheme
                         and cur_parsed.path == nxt_parsed.path
                     ):
                         current_url = next_url
                         continue
-                return current_url, None, None
+                return current_url
         except SSRFError:
             raise
         except httpx.HTTPError:
-            return current_url, None, None
-    return current_url, None, None
+            return current_url
+    return current_url
 
 
 @dataclass
@@ -219,6 +241,8 @@ class _FetchOutcome:
     node: PageNode
     discovered_internal_links: list[str]
     landmark_only_targets: set[str]
+    all_external_links: list[str] = field(default_factory=list)
+    skipped_locale_links: list[str] = field(default_factory=list)
 
 
 async def _fetch_single_page(
@@ -228,14 +252,10 @@ async def _fetch_single_page(
     client: httpx.AsyncClient,
     semaphore: asyncio.Semaphore,
     validator: SSRFValidator,
+    *,
+    exclude_locale_paths: bool = False,
 ) -> _FetchOutcome:
-    """Fetch and parse a single page with SSRF verification and redirect handling.
-
-    When a server redirects solely for URL canonicalization (for example,
-    `/docs` -> `301 /docs/` where both normalize to the same node ID), we safely
-    follow up to 2 hops after SSRF validation and use the final response URL for
-    relative link resolution.
-    """
+    """Fetch and parse a single page with SSRF verification and canonical redirect handling."""
     async with semaphore:
         fetch_url = url
         max_canonical_hops = 2
@@ -275,14 +295,13 @@ async def _fetch_single_page(
                                 try:
                                     await validator(raw_next_url)
                                 except URLValidationError:
-                                    # Block SSRF redirect targets silently and mark broken
                                     return _FetchOutcome(
                                         node=PageNode(
                                             id=url,
                                             url=url,
                                             path=extract_display_path(url),
                                             title=f"Redirect blocked ({status_code})",
-                                            meta_description="Redirect target blocked by SSRF policy.",
+                                            meta_description="リダイレクト先がSSRFポリシーによりブロックされました。",
                                             status_code=status_code,
                                             depth=depth,
                                             is_redirect=True,
@@ -305,6 +324,10 @@ async def _fetch_single_page(
                                     target_url != url
                                     and is_same_domain(target_url, root_url)
                                     and not is_excluded_resource(target_url)
+                                    and not (
+                                        exclude_locale_paths
+                                        and is_alternate_locale_path(target_url, root_url)
+                                    )
                                 ):
                                     redirect_targets.append(target_url)
 
@@ -315,7 +338,7 @@ async def _fetch_single_page(
                                 path=extract_display_path(url),
                                 title=f"Redirect ({status_code})",
                                 meta_description=(
-                                    f"Redirects to {redirect_targets[0]}"
+                                    f"リダイレクト先: {redirect_targets[0]}"
                                     if redirect_targets
                                     else ""
                                 ),
@@ -335,7 +358,12 @@ async def _fetch_single_page(
                         or "application/xhtml+xml" in content_type
                     ):
                         html = await _read_bounded_html(response)
-                        parsed = parse_html_document(html, fetch_url, root_url)
+                        parsed = parse_html_document(
+                            html,
+                            fetch_url,
+                            root_url,
+                            exclude_locale_paths=exclude_locale_paths,
+                        )
                         return _FetchOutcome(
                             node=PageNode(
                                 id=url,
@@ -355,6 +383,8 @@ async def _fetch_single_page(
                             ),
                             discovered_internal_links=parsed.internal_links,
                             landmark_only_targets=parsed.landmark_only_targets,
+                            all_external_links=parsed.all_external_links,
+                            skipped_locale_links=parsed.skipped_locale_links,
                         )
 
                     return _FetchOutcome(
@@ -411,6 +441,7 @@ async def crawl_site(
     max_pages: int = 50,
     max_depth: int = 3,
     *,
+    exclude_locale_paths: bool = False,
     overall_timeout: float = OVERALL_TIMEOUT_SEC,
     concurrency: int = MAX_CONCURRENCY,
     transport: httpx.AsyncBaseTransport | None = None,
@@ -425,7 +456,6 @@ async def crawl_site(
     start_time = time.monotonic()
     deadline = start_time + overall_timeout
 
-    # Validate initial URL (raises URLValidationError / SSRFError)
     normalized_root = await validator(url)
 
     timeout = httpx.Timeout(
@@ -443,9 +473,13 @@ async def crawl_site(
     raw_edges: set[tuple[str, str]] = set()
     landmark_only_edges: set[tuple[str, str]] = set()
     emitted_edges: set[tuple[str, str]] = set()
+    skipped_external_urls: set[str] = set()
+    skipped_locale_urls: set[str] = set()
+    overflow_unvisited_urls: set[str] = set()
 
     semaphore = asyncio.Semaphore(bounded_concurrency)
     in_flight: set[asyncio.Task[_FetchOutcome]] = set()
+    timed_out = False
 
     client_kwargs: dict = {
         "timeout": timeout,
@@ -460,11 +494,7 @@ async def crawl_site(
         client_kwargs["transport"] = transport
 
     async with httpx.AsyncClient(**client_kwargs) as client:
-        # Handle canonical root redirects (e.g., http -> https or apex -> www)
-        effective_root, _, _ = await _resolve_root_redirects(
-            normalized_root, client, validator
-        )
-        root_url = effective_root
+        root_url = await _resolve_root_redirects(normalized_root, client, validator)
 
         visited: set[str] = {root_url}
         queue: deque[tuple[str, int]] = deque([(root_url, 0)])
@@ -488,6 +518,7 @@ async def crawl_site(
                         client=client,
                         semaphore=semaphore,
                         validator=validator,
+                        exclude_locale_paths=exclude_locale_paths,
                     )
                 )
                 in_flight.add(task)
@@ -498,6 +529,7 @@ async def crawl_site(
             while in_flight:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    timed_out = True
                     break
 
                 done, pending = await asyncio.wait(
@@ -508,7 +540,7 @@ async def crawl_site(
                 in_flight = set(pending)
 
                 if not done:
-                    # Overall timeout reached
+                    timed_out = True
                     break
 
                 for task in done:
@@ -521,8 +553,9 @@ async def crawl_site(
 
                     node = outcome.node
                     nodes_map[node.id] = node
+                    skipped_external_urls.update(outcome.all_external_links)
+                    skipped_locale_urls.update(outcome.skipped_locale_links)
 
-                    # Record outgoing internal edges and enqueue newly discovered pages
                     for target_url in outcome.discovered_internal_links:
                         if target_url == node.id:
                             continue
@@ -531,18 +564,15 @@ async def crawl_site(
                         if target_url in outcome.landmark_only_targets:
                             landmark_only_edges.add(edge_pair)
 
-                        if (
-                            target_url not in visited
-                            and node.depth + 1 <= bounded_max_depth
-                            and len(visited) < bounded_max_pages
-                        ):
-                            visited.add(target_url)
-                            queue.append((target_url, node.depth + 1))
+                        if target_url not in visited and node.depth + 1 <= bounded_max_depth:
+                            if len(visited) < bounded_max_pages:
+                                visited.add(target_url)
+                                queue.append((target_url, node.depth + 1))
+                            else:
+                                overflow_unvisited_urls.add(target_url)
 
-                    # Yield discovered node immediately for real-time graph rendering
                     yield ("node", node.model_dump())
 
-                    # Yield any newly connectable edges between already-discovered nodes
                     for src, tgt in list(raw_edges):
                         if (
                             (src == node.id or tgt == node.id)
@@ -564,16 +594,24 @@ async def crawl_site(
                             "crawled": len(nodes_map),
                             "queued": len(queue) + len(in_flight),
                             "max_pages": bounded_max_pages,
+                            "current_url": node.url,
+                            "current_path": node.path,
                         },
                     )
 
                 _schedule_available()
         finally:
-            # Ensure all pending fetch tasks are cancelled on timeout or client disconnect
             for task in in_flight:
                 task.cancel()
             if in_flight:
                 await asyncio.gather(*in_flight, return_exceptions=True)
+
+    unvisited_count = len(queue) + len(overflow_unvisited_urls - set(nodes_map.keys()))
+    stop_reason: StopReason = "completed"
+    if timed_out:
+        stop_reason = "timeout"
+    elif len(nodes_map) >= bounded_max_pages and unvisited_count > 0:
+        stop_reason = "max_pages_reached"
 
     duration = time.monotonic() - start_time
     result = analyze_crawl(
@@ -582,5 +620,10 @@ async def crawl_site(
         raw_edges=raw_edges,
         landmark_only_edges=landmark_only_edges,
         crawl_duration_sec=duration,
+        stop_reason=stop_reason,
+        unvisited_queue_count=unvisited_count,
+        skipped_external_link_count=len(skipped_external_urls),
+        skipped_locale_link_count=len(skipped_locale_urls),
+        excluded_locale_paths=exclude_locale_paths,
     )
     yield ("complete", result.model_dump())

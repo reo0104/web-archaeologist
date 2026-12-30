@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from app.models import CrawlResult, PageEdge, PageNode, SiteSummary, TopLinkedPage
+from app.models import CrawlResult, PageEdge, PageNode, SiteSummary, StopReason, TopLinkedPage
 
 
 def analyze_crawl(
@@ -11,6 +11,12 @@ def analyze_crawl(
     raw_edges: set[tuple[str, str]],
     landmark_only_edges: set[tuple[str, str]],
     crawl_duration_sec: float,
+    *,
+    stop_reason: StopReason = "completed",
+    unvisited_queue_count: int = 0,
+    skipped_external_link_count: int = 0,
+    skipped_locale_link_count: int = 0,
+    excluded_locale_paths: bool = False,
 ) -> CrawlResult:
     """Compute degrees, detect boilerplate navigation edges, and build SiteSummary."""
     valid_ids = set(nodes_map.keys())
@@ -29,7 +35,6 @@ def analyze_crawl(
         out_degrees[src] += 1
         in_degrees[tgt] += 1
 
-    # Update node degrees cleanly on copies so callers' state isn't mutated unexpectedly
     finalized_nodes: list[PageNode] = []
     for node_id, node in nodes_map.items():
         updated = node.model_copy(
@@ -40,13 +45,13 @@ def analyze_crawl(
         )
         finalized_nodes.append(updated)
 
-    # Sort deterministically: root first, then by depth, then by URL
     finalized_nodes.sort(key=lambda n: (0 if n.id == root_url else 1, n.depth, n.url))
 
-    # Count successful (2xx) pages for statistical boilerplate detection
     ok_page_count = sum(1 for n in finalized_nodes if 200 <= n.status_code < 300)
 
     edges: list[PageEdge] = []
+    content_in_degrees: dict[str, int] = defaultdict(int)
+
     for src, tgt in filtered_edge_pairs:
         is_stat_boilerplate = (
             ok_page_count >= 5
@@ -54,11 +59,14 @@ def analyze_crawl(
             and (in_degrees.get(tgt, 0) / ok_page_count) >= 0.7
         )
         is_landmark_boilerplate = (src, tgt) in landmark_only_edges
+        is_bp = is_stat_boilerplate or is_landmark_boilerplate
+        if not is_bp:
+            content_in_degrees[tgt] += 1
         edges.append(
             PageEdge(
                 source=src,
                 target=tgt,
-                is_boilerplate=is_stat_boilerplate or is_landmark_boilerplate,
+                is_boilerplate=is_bp,
             )
         )
 
@@ -66,6 +74,12 @@ def analyze_crawl(
     redirect_pages = [n.url for n in finalized_nodes if n.is_redirect]
     orphan_pages = [
         n.url for n in finalized_nodes if n.in_degree == 0 and n.id != root_url
+    ]
+    # Pages that appear disconnected when boilerplate (shared nav) links are hidden
+    content_orphan_pages = [
+        n.url
+        for n in finalized_nodes
+        if content_in_degrees.get(n.id, 0) == 0 and n.id != root_url
     ]
 
     title_groups: dict[str, list[str]] = defaultdict(list)
@@ -96,9 +110,15 @@ def analyze_crawl(
         broken_pages=broken_pages,
         redirect_pages=redirect_pages,
         orphan_pages=orphan_pages,
+        content_orphan_pages=content_orphan_pages,
         duplicate_titles=duplicate_titles,
         top_linked_pages=top_linked_pages,
         crawl_duration_sec=round(max(crawl_duration_sec, 0.0), 2),
+        stop_reason=stop_reason,
+        unvisited_queue_count=unvisited_queue_count,
+        skipped_external_link_count=skipped_external_link_count,
+        skipped_locale_link_count=skipped_locale_link_count,
+        excluded_locale_paths=excluded_locale_paths,
     )
 
     return CrawlResult(

@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
+
+
+StopReason = Literal["completed", "max_pages_reached", "timeout", "stopped"]
 
 
 class CrawlRequest(BaseModel):
     url: str
     max_pages: int = Field(default=50, ge=1, le=100)
     max_depth: int = Field(default=3, ge=0, le=5)
+    exclude_locale_paths: bool = False
 
 
 class HeadingItem(BaseModel):
@@ -51,9 +57,15 @@ class SiteSummary(BaseModel):
     broken_pages: list[str] = Field(default_factory=list)
     redirect_pages: list[str] = Field(default_factory=list)
     orphan_pages: list[str] = Field(default_factory=list)
+    content_orphan_pages: list[str] = Field(default_factory=list)
     duplicate_titles: dict[str, list[str]] = Field(default_factory=dict)
     top_linked_pages: list[TopLinkedPage] = Field(default_factory=list)
     crawl_duration_sec: float = 0.0
+    stop_reason: StopReason = "completed"
+    unvisited_queue_count: int = 0
+    skipped_external_link_count: int = 0
+    skipped_locale_link_count: int = 0
+    excluded_locale_paths: bool = False
 
 
 class CrawlResult(BaseModel):

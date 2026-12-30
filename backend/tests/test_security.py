@@ -4,6 +4,7 @@ from app.security import (
     SSRFError,
     URLValidationError,
     extract_display_path,
+    is_alternate_locale_path,
     is_excluded_resource,
     is_same_domain,
     normalize_url,
@@ -14,9 +15,16 @@ from app.security import (
 def test_normalize_url_strips_fragments_tracking_and_trailing_slash():
     assert (
         normalize_url(
-            "HTTPS://Example.COM:443/about/?utm_source=x&fbclid=123&page=2#team"
+            "HTTPS://Example.COM:443/about/?utm_source=x&fbclid=123&page=2&b=1&a=2#team"
         )
-        == "https://example.com/about?page=2"
+        == "https://example.com/about?a=2&b=1&page=2"
+    )
+    # LinkedIn style tracking params are stripped cleanly
+    assert (
+        normalize_url(
+            "https://www.linkedin.com/jobs/view/123/?trk=public_jobs&trkInfo=abc&original_referer=foo&refId=xyz&trackingId=999"
+        )
+        == "https://www.linkedin.com/jobs/view/123"
     )
     assert normalize_url("https://example.com") == "https://example.com/"
     assert normalize_url("https://example.com/") == "https://example.com/"
@@ -25,6 +33,20 @@ def test_normalize_url_strips_fragments_tracking_and_trailing_slash():
         normalize_url("../pricing/?gclid=abc", base_url="https://example.com/blog/post")
         == "https://example.com/pricing"
     )
+
+
+def test_alternate_locale_path_detection():
+    root_en = "https://fastapi.tiangolo.com/"
+    assert is_alternate_locale_path("https://fastapi.tiangolo.com/ja/tutorial", root_en) is True
+    assert is_alternate_locale_path("https://fastapi.tiangolo.com/zh-hant/", root_en) is True
+    assert is_alternate_locale_path("https://fastapi.tiangolo.com/tutorial/intro", root_en) is False
+    # Tech two-letter paths should NOT be treated as locale prefixes
+    assert is_alternate_locale_path("https://fastapi.tiangolo.com/ai/agents", root_en) is False
+    assert is_alternate_locale_path("https://fastapi.tiangolo.com/go/sdk", root_en) is False
+
+    root_ja = "https://fastapi.tiangolo.com/ja/"
+    assert is_alternate_locale_path("https://fastapi.tiangolo.com/ja/tutorial", root_ja) is False
+    assert is_alternate_locale_path("https://fastapi.tiangolo.com/es/tutorial", root_ja) is True
 
 
 def test_normalize_url_rejects_non_http_schemes():
@@ -88,5 +110,11 @@ async def test_validate_url_ssrf_allows_public_ip():
 
 @pytest.mark.asyncio
 async def test_validate_url_rejects_bad_scheme():
-    with pytest.raises(URLValidationError):
+    with pytest.raises(URLValidationError, match="URLの形式が正しくありません"):
         await validate_url_ssrf("ftp://example.com/resource")
+
+
+@pytest.mark.asyncio
+async def test_validate_url_rejects_malformed_single_label_host():
+    with pytest.raises(URLValidationError, match="URLの形式が正しくありません"):
+        await validate_url_ssrf("https://not-a-url")
