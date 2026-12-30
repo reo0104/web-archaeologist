@@ -435,7 +435,11 @@ export default function GraphCanvasInner({
 
       {/* Bottom-right canvas zoom controls */}
       {nodes.length > 0 && (
-        <div className="pointer-events-auto absolute bottom-5 right-5 z-10 flex flex-col gap-1.5 rounded-xl border border-slate-800/90 bg-[#111827]/85 p-1.5 shadow-xl backdrop-blur-md">
+        <div
+          className={`pointer-events-auto absolute bottom-5 z-10 flex flex-col gap-1.5 rounded-xl border border-slate-800/90 bg-[#111827]/85 p-1.5 shadow-xl backdrop-blur-md transition-[right] duration-200 ${
+            selectedNodeId ? "right-[380px]" : "right-5"
+          }`}
+        >
           <button
             type="button"
             onClick={handleZoomIn}
