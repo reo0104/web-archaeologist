@@ -94,19 +94,20 @@ export default function NodeDetailPanel({
 
   if (!node) return null;
 
+  const totalCrawled = allNodesById.size;
+
   const handleCopyUrl = async () => {
     try {
       await navigator.clipboard.writeText(node.url);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
-      // Ignore clipboard failures in restricted contexts
+      // Ignore clipboard failures
     }
   };
 
   return (
     <>
-      {/* Mobile-only backdrop above bottom sheet so tapping graph dismisses sheet cleanly */}
       <div
         onClick={onClose}
         aria-hidden="true"
@@ -114,12 +115,10 @@ export default function NodeDetailPanel({
       />
 
       <aside className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex h-[68dvh] flex-col rounded-t-2xl border-t border-[#1F2937] bg-[#111827]/95 shadow-2xl backdrop-blur-xl md:inset-x-auto md:bottom-0 md:right-0 md:top-0 md:z-20 md:h-auto md:w-[360px] md:rounded-none md:border-l md:border-t-0">
-        {/* Mobile sheet handle */}
         <div className="flex justify-center pt-2 md:hidden">
           <div className="h-1 w-10 rounded-full bg-slate-700" />
         </div>
 
-        {/* Top header */}
         <div className="flex items-start justify-between gap-2 border-b border-slate-800 px-4 py-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -169,9 +168,7 @@ export default function NodeDetailPanel({
           </div>
         </div>
 
-        {/* Scrollable Body */}
         <div className="dark-scrollbar flex-1 space-y-5 overflow-y-auto px-4 py-4">
-          {/* URL & Actions */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2">
               <span className="min-w-0 flex-1 break-all font-mono text-[11px] text-slate-300">
@@ -216,15 +213,19 @@ export default function NodeDetailPanel({
             )}
           </div>
 
-          {/* Link Stats */}
           <div>
-            <div className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-slate-400">
-              <span>リンク統計</span>
-              <HelpTooltip
-                title="リンク指標の意味"
-                content="被リンク＝他ページからこのページへ貼られた内部リンク数（多いほど重要）、発リンク＝このページから他ページへの内部リンク数、外部リンク＝別ドメインへのリンク数です。"
-                ariaLabel="リンク統計のヘルプ"
-              />
+            <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-slate-400">
+              <span className="flex items-center gap-1">
+                <span>リンク統計</span>
+                <HelpTooltip
+                  title="リンク指標の定義"
+                  content={`被リンク・発リンクは今回取得した ${totalCrawled} ページ内でのユニーク内部リンク数（共通ナビ含む、上限 ${Math.max(0, totalCrawled - 1)}）です。外部リンクは別ドメイン・別サブドメインへのリンク数です。`}
+                  ariaLabel="リンク統計のヘルプ"
+                />
+              </span>
+              <span className="text-[10px] text-slate-500">
+                取得済み {totalCrawled}p 基準
+              </span>
             </div>
             <div className="grid grid-cols-3 gap-2">
               <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5 text-center">
@@ -248,7 +249,6 @@ export default function NodeDetailPanel({
             </div>
           </div>
 
-          {/* Heading Tree (H1 - H6) */}
           <section>
             <div className="mb-2 flex items-center justify-between">
               <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
@@ -256,7 +256,7 @@ export default function NodeDetailPanel({
                 見出し構造 (H1〜H6)
                 <HelpTooltip
                   title="見出しツリー"
-                  content="ページ内のH1〜H6見出しをHTML出現順にインデント表示します。文書構造の整理や見出し階層の飛びを確認できます。"
+                  content="取得したHTML内のH1〜H6見出しを出現順にインデント表示します。見出し要素がないページやJS描画のみの領域は0件になります。"
                   ariaLabel="見出し構造のヘルプ"
                 />
               </h3>
@@ -281,12 +281,11 @@ export default function NodeDetailPanel({
               </ul>
             ) : (
               <div className="rounded-xl border border-slate-800/80 bg-slate-950/40 px-3 py-3 text-center text-xs text-slate-500">
-                見出しタグが見つかりませんでした
+                見出しタグが見つかりませんでした（HTML内に h1〜h6 要素がありません）
               </div>
             )}
           </section>
 
-          {/* Inbound / Outbound / External Links */}
           <section>
             <div className="mb-2 grid grid-cols-3 rounded-xl border border-slate-800 bg-slate-950/70 p-1 text-[11px]">
               <button

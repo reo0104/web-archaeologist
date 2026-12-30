@@ -21,6 +21,7 @@ interface ControlPanelProps {
   hideBoilerplate: boolean;
   onToggleHideBoilerplate: () => void;
   boilerplateEdgeCount: number;
+  contentOrphanCount: number;
   statusFilter: StatusFilter;
   onStatusFilterChange: (filter: StatusFilter) => void;
   depthFilter: number | null;
@@ -30,7 +31,7 @@ interface ControlPanelProps {
 }
 
 const LEGEND_ITEMS = [
-  { label: "起点 (Depth 0)", color: "#F59E0B" },
+  { label: "起点 (二重リング)", color: "#F59E0B" },
   { label: "階層 1", color: "#06B6D4" },
   { label: "階層 2", color: "#6366F1" },
   { label: "階層 3+", color: "#A855F7" },
@@ -45,6 +46,7 @@ export default function ControlPanel({
   hideBoilerplate,
   onToggleHideBoilerplate,
   boilerplateEdgeCount,
+  contentOrphanCount,
   statusFilter,
   onStatusFilterChange,
   depthFilter,
@@ -52,7 +54,6 @@ export default function ControlPanel({
   totalNodeCount,
   visibleNodeCount,
 }: ControlPanelProps) {
-  // Collapse by default on mobile so the graph canvas stays unobstructed
   const [collapsed, setCollapsed] = useState(true);
 
   useEffect(() => {
@@ -105,8 +106,7 @@ export default function ControlPanel({
   }
 
   return (
-    <aside className="pointer-events-auto absolute bottom-3 left-3 right-3 z-20 max-h-[62dvh] overflow-hidden rounded-2xl border border-[#1F2937] bg-[#111827]/92 shadow-2xl backdrop-blur-md md:bottom-5 md:left-5 md:right-auto md:max-h-none md:w-[292px]">
-      {/* Header */}
+    <aside className="pointer-events-auto absolute bottom-3 left-3 right-3 z-20 max-h-[62dvh] overflow-hidden rounded-2xl border border-[#1F2937] bg-[#111827]/92 shadow-2xl backdrop-blur-md md:bottom-5 md:left-5 md:right-auto md:max-h-none md:w-[296px]">
       <div className="flex items-center justify-between px-3.5 py-2.5">
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="h-3.5 w-3.5 text-amber-400" />
@@ -130,7 +130,6 @@ export default function ControlPanel({
       </div>
 
       <div className="dark-scrollbar max-h-[calc(62dvh-44px)] space-y-3.5 overflow-y-auto border-t border-slate-800/90 px-3.5 py-3 md:max-h-none">
-        {/* Incremental Search */}
         <div>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
@@ -189,38 +188,45 @@ export default function ControlPanel({
         </div>
 
         {/* Boilerplate Navigation Toggle */}
-        <div className="flex items-center justify-between rounded-xl border border-slate-800/90 bg-slate-950/60 px-3 py-2.5">
-          <div className="min-w-0 pr-2">
-            <div className="flex items-center gap-1 text-xs font-medium text-slate-200">
-              <EyeOff className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-              <span>共通ナビを非表示</span>
-              <HelpTooltip
-                title="共通ナビ（Boilerplate）除外"
-                content="ヘッダー・フッター・ナビ内のみのリンクや全ページの70%以上から貼られた共通リンクを隠し、グラフの毛玉化を防いでコンテンツ本来の繋がりを見やすくします。"
-                ariaLabel="共通ナビ非表示のヘルプ"
-              />
+        <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 px-3 py-2.5">
+          <div className="flex items-center justify-between">
+            <div className="min-w-0 pr-2">
+              <div className="flex items-center gap-1 text-xs font-medium text-slate-200">
+                <EyeOff className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <span>共通ナビを非表示</span>
+                <HelpTooltip
+                  title="共通ナビ（Boilerplate）除外"
+                  content="ヘッダー・フッター・ナビ内のみのリンクや全ページの70%以上から貼られた共通リンクを隠し、グラフの毛玉化を防いでコンテンツ本来の繋がりを見やすくします。"
+                  ariaLabel="共通ナビ非表示のヘルプ"
+                />
+              </div>
+              <div className="mt-0.5 text-[10px] text-slate-400">
+                ヘッダー/フッター等 ({boilerplateEdgeCount}本)
+              </div>
             </div>
-            <div className="mt-0.5 text-[10px] text-slate-400">
-              ヘッダー/フッター等 ({boilerplateEdgeCount}本)
-            </div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={hideBoilerplate}
-            onClick={onToggleHideBoilerplate}
-            className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition md:h-5 md:w-9 ${
-              hideBoilerplate ? "bg-amber-500" : "bg-slate-700"
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition md:h-3.5 md:w-3.5 ${
-                hideBoilerplate
-                  ? "translate-x-5 md:translate-x-4"
-                  : "translate-x-1"
+            <button
+              type="button"
+              role="switch"
+              aria-checked={hideBoilerplate}
+              onClick={onToggleHideBoilerplate}
+              className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition md:h-5 md:w-9 ${
+                hideBoilerplate ? "bg-amber-500" : "bg-slate-700"
               }`}
-            />
-          </button>
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition md:h-3.5 md:w-3.5 ${
+                  hideBoilerplate
+                    ? "translate-x-5 md:translate-x-4"
+                    : "translate-x-1"
+                }`}
+              />
+            </button>
+          </div>
+          {hideBoilerplate && contentOrphanCount > 0 && (
+            <div className="mt-1.5 border-t border-slate-800/80 pt-1.5 text-[10px] leading-snug text-slate-400">
+              ※ 共通ナビからのみ繋がる {contentOrphanCount} ページは非表示時に孤立して見えます（OFFで全線表示）
+            </div>
+          )}
         </div>
 
         {/* Status & Depth Filters */}
@@ -290,11 +296,11 @@ export default function ControlPanel({
               凡例
               <HelpTooltip
                 title="色とサイズの見方"
-                content="色は起点ページからの最短階層（赤はリンク切れ）、円の大きさはサイト内からリンクされている数（被内部リンク数）を表します。"
+                content="色は起点ページからの最短クリック階層（赤はリンク切れ）、円の大きさは取得済みページ内での被内部リンク数（多いほど重要）を表します。起点ページは二重リングで強調されます。"
                 ariaLabel="凡例のヘルプ"
               />
             </span>
-            <span>サイズ = 被リンク数</span>
+            <span className="text-slate-300">円の大きさ = 被リンク数</span>
           </div>
           <div className="grid grid-cols-2 gap-x-2 gap-y-1">
             {LEGEND_ITEMS.map((item) => (

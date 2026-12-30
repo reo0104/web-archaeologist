@@ -1,12 +1,22 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Download, FileJson, FileSpreadsheet } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Download,
+  FileJson,
+  FileSpreadsheet,
+  Image as ImageIcon,
+  Link2,
+} from "lucide-react";
 import type { CrawlResult, PageNode } from "@/types/graph";
 
 interface ExportButtonProps {
   crawlResult: CrawlResult | null;
   disabled?: boolean;
+  onExportPng?: () => string | null;
+  onCopyShareUrl?: () => Promise<boolean>;
 }
 
 function buildFilenamePrefix(rootUrl: string): string {
@@ -83,8 +93,23 @@ function triggerDownload(content: string, filename: string, mimeType: string) {
   URL.revokeObjectURL(url);
 }
 
-export default function ExportButton({ crawlResult, disabled }: ExportButtonProps) {
+function triggerDataUrlDownload(dataUrl: string, filename: string) {
+  const anchor = document.createElement("a");
+  anchor.href = dataUrl;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+}
+
+export default function ExportButton({
+  crawlResult,
+  disabled,
+  onExportPng,
+  onCopyShareUrl,
+}: ExportButtonProps) {
   const [open, setOpen] = useState(false);
+  const [copiedShare, setCopiedShare] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const isDisabled = disabled || !crawlResult || crawlResult.nodes.length === 0;
@@ -126,21 +151,81 @@ export default function ExportButton({ crawlResult, disabled }: ExportButtonProp
     setOpen(false);
   };
 
+  const handleExportPng = () => {
+    if (!crawlResult || !onExportPng) return;
+    const dataUrl = onExportPng();
+    if (!dataUrl) return;
+    const prefix = buildFilenamePrefix(crawlResult.root_url);
+    triggerDataUrlDownload(dataUrl, `${prefix}.png`);
+    setOpen(false);
+  };
+
+  const handleCopyShare = async () => {
+    if (!onCopyShareUrl) return;
+    const ok = await onCopyShareUrl();
+    if (ok) {
+      setCopiedShare(true);
+      setTimeout(() => {
+        setCopiedShare(false);
+        setOpen(false);
+      }, 900);
+    }
+  };
+
   return (
     <div ref={containerRef} className="relative">
       <button
         type="button"
         disabled={isDisabled}
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-45"
+        title="保存・共有（PNG / JSON / CSV / 共有リンク）"
+        aria-label="保存・共有メニューを開く"
+        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-45 sm:px-3"
       >
         <Download className="h-3.5 w-3.5 text-slate-400" />
-        <span className="hidden sm:inline">エクスポート</span>
+        <span className="hidden sm:inline">保存・共有</span>
         <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
       </button>
 
       {open && !isDisabled && (
-        <div className="absolute right-0 z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-700/90 bg-[#111827]/95 p-1 shadow-2xl backdrop-blur-md">
+        <div className="absolute right-0 z-40 mt-1.5 w-56 overflow-hidden rounded-xl border border-slate-700/90 bg-[#111827]/95 p-1 shadow-2xl backdrop-blur-md">
+          {onExportPng && (
+            <button
+              type="button"
+              onClick={handleExportPng}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs text-slate-200 transition hover:bg-slate-800 hover:text-white"
+            >
+              <ImageIcon className="h-4 w-4 shrink-0 text-emerald-400" />
+              <div>
+                <div className="font-medium">PNG画像 (.png)</div>
+                <div className="text-[10px] text-slate-400">
+                  現在のグラフを画像保存
+                </div>
+              </div>
+            </button>
+          )}
+          {onCopyShareUrl && (
+            <button
+              type="button"
+              onClick={() => void handleCopyShare()}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs text-slate-200 transition hover:bg-slate-800 hover:text-white"
+            >
+              {copiedShare ? (
+                <Check className="h-4 w-4 shrink-0 text-emerald-400" />
+              ) : (
+                <Link2 className="h-4 w-4 shrink-0 text-indigo-400" />
+              )}
+              <div>
+                <div className="font-medium">
+                  {copiedShare ? "リンクをコピーしました" : "共有リンクをコピー"}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  同じ条件で自動発掘するURL
+                </div>
+              </div>
+            </button>
+          )}
+          <div className="my-1 h-px bg-slate-800" />
           <button
             type="button"
             onClick={handleExportJson}
